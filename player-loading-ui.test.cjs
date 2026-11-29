@@ -29,7 +29,7 @@ const fixture=`<style>body{margin:0;background:#fff}.cmc-main{position:relative;
   async function check(label){
    await video.hover({force:true});const v=await video.boundingBox(),p=await nativeBox('-webkit-media-controls-timeline');
    evidence.push({label,ready:await video.evaluate(v=>v.readyState),bottom:v.y+v.height,timelineBottom:p.bottom,padding:await video.evaluate(v=>getComputedStyle(v).paddingBottom)});
-   assert.ok(Math.abs(v.y+v.height-p.bottom-7)<2,label+': native timeline stays at video bottom; gap='+(v.y+v.height-p.bottom));return p;
+   assert.ok(Math.abs(v.y+v.height-p.bottom-parseFloat(await video.evaluate(v=>getComputedStyle(v).paddingBottom)))<2,label+': native timeline stays at video bottom; gap='+(v.y+v.height-p.bottom));return p;
   }
   assert.equal(await video.evaluate(v=>v.readyState),0);assert.equal(await video.evaluate(v=>v.videoHeight),0);await check('before metadata');
   await page.screenshot({path:'.test-media/player-loading-'+(native?'edge':'chrome')+'-before.png'});
@@ -38,15 +38,48 @@ const fixture=`<style>body{margin:0;background:#fff}.cmc-main{position:relative;
   await page.waitForFunction(()=>{const v=document.querySelector('video');return v.seekable.length&&v.seekable.end(v.seekable.length-1)>30;});const timeline=await check('native seek');await page.mouse.move(timeline.x+timeline.width*.25,timeline.y+timeline.height/2);await page.mouse.down();await page.mouse.move(timeline.x+timeline.width*.75,timeline.y+timeline.height/2,{steps:8});await page.mouse.up();await page.waitForFunction(()=>document.querySelector('video').currentTime>25);
   await page.evaluate(()=>{const p=document.getElementById('player');p.style.width='740px';p.style.height='360px';});await page.waitForFunction(()=>document.querySelector('video').getBoundingClientRect().height===360);await check('resized');
   await ui.locator('#focus-fullscreen').click();await page.waitForFunction(()=>!!document.fullscreenElement&&document.querySelector('video').getBoundingClientRect().height===900);await check('fullscreen');await page.evaluate(()=>document.exitFullscreen());await page.waitForFunction(()=>!document.fullscreenElement&&document.querySelector('video').getBoundingClientRect().height===360);await check('exit fullscreen');
-  await ui.locator('#show-slides').click();await page.waitForFunction(()=>document.querySelector('video').style.width==='50%');await check('PPT split');
-  // Native controls retain the site's box; website controls still get the reserved subtitle band.
-  await ui.locator('#placement').evaluate(e=>{e.value='overlay';e.dispatchEvent(new Event('change'));});await page.waitForFunction(()=>document.querySelector('video').style.paddingBottom==='7px');
-  assert.equal(await video.evaluate(v=>v.style.getPropertyValue('padding-bottom')),'7px');assert.equal(await video.evaluate(v=>v.style.getPropertyPriority('padding-bottom')),'important');
-  await ui.locator('#placement').evaluate(e=>{e.value='below';e.dispatchEvent(new Event('change'));});await page.waitForTimeout(150);await check('restored below');
-  await video.evaluate(v=>v.controls=false);await page.waitForFunction(()=>document.querySelector('video').style.paddingBottom==='144px');
-  await video.evaluate(v=>v.controls=true);await page.waitForFunction(()=>document.querySelector('video').style.paddingBottom==='7px');await check('website to native controls');
-  await video.evaluate(v=>v.controls=false);await page.waitForFunction(()=>document.querySelector('video').style.paddingBottom==='144px');
-  await ui.locator('#enabled').evaluate(e=>{e.checked=false;e.dispatchEvent(new Event('change'));});await page.waitForFunction(()=>document.querySelector('video').style.paddingBottom==='7px');assert.equal(await video.evaluate(v=>v.style.getPropertyPriority('padding-bottom')),'important');
+  // Use actual pointer input on the livingroom picture and keep the native PPT tab usable.
+  await ui.locator('#collapse').click();
+  const frame=ui.locator('#video-edit-box'),grip=frame.locator('button');
+  const picture=await frame.boundingBox(),corner=await grip.boundingBox();
+  const near=(a,b)=>assert.ok(Math.abs(a-b)<2,a+' differs from '+b);
+  near(corner.x+corner.width,picture.x+picture.width);near(corner.y+corner.height,picture.y+picture.height);
+  await page.mouse.move(corner.x+10,corner.y+10);await page.mouse.down();
+  await page.mouse.move(corner.x-100,corner.y-50,{steps:6});await page.mouse.up();
+  const resized=await frame.boundingBox();
+  assert.ok(resized.width<picture.width-80);
+  near(resized.height,resized.width*picture.height/picture.width);
+  const x=resized.x+resized.width/2,y=resized.y+resized.height/2;
+  await video.evaluate(v=>{v.dataset.clicks='0';v.addEventListener('click',()=>v.dataset.clicks=String(Number(v.dataset.clicks)+1));});
+  await page.mouse.click(x,y);const clicks=await video.getAttribute('data-clicks');
+  assert.equal(clicks,'1');
+  await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+35,y+12,{steps:6});await page.mouse.up();
+  assert.equal(await video.getAttribute('data-clicks'),clicks,'a drag does not click the video');
+  const solo=await frame.boundingBox();near(solo.x,resized.x+35);near(solo.y,resized.y+12);
+  await page.evaluate(()=>{
+    const tab=document.createElement('button');tab.id='tab-ppt';tab.textContent='PPT';
+    tab.style.cssText='position:fixed;top:400px;left:20px';
+    tab.onclick=()=>{const p=document.getElementById('player');const open=p.style.width==='740px';p.style.width=open?'480px':'740px';p.style.marginLeft=open?'260px':'0';};
+    document.body.append(tab);
+  });
+  await page.locator('#tab-ppt').click();
+  await page.waitForFunction(()=>document.querySelector('video').getBoundingClientRect().left>=260);
+  const shifted=await video.boundingBox();assert.ok(shifted.x+shifted.width<=741);
+  near(shifted.width,Math.min(resized.width,480));
+  assert.ok(await ui.locator('#slides').isHidden());
+  await page.locator('#tab-ppt').click();await page.waitForTimeout(160);
+  near((await frame.boundingBox()).width,solo.width);near((await frame.boundingBox()).x,solo.x);
+  await ui.locator('#compact').click();
+  await ui.locator('#show-slides').click();await page.waitForFunction(()=>document.getElementById('zy-subtitle-host').shadowRoot.getElementById('show-slides').textContent==='放大 PPT');await check('PPT split');
+  await ui.locator('#placement').evaluate(e=>{e.value='overlay';e.dispatchEvent(new Event('change'));});
+  assert.equal(await video.evaluate(v=>getComputedStyle(v).paddingBottom),'0px');
+  await ui.locator('#placement').evaluate(e=>{e.value='below';e.dispatchEvent(new Event('change'));});
+  await check('restored below');
+  await ui.locator('#show-slides').click();await ui.locator('#show-slides').click();await page.waitForTimeout(160);
+  const restored=await frame.boundingBox();for(const key of ['x','y','width','height'])near(restored[key],solo[key]);
+  await video.evaluate(v=>{window.previousVideo=v;v.remove();});
+  await page.waitForFunction(()=>!window.previousVideo.hasAttribute('data-zy-moved-video'));
+  assert.deepEqual(await page.evaluate(()=>[previousVideo.style.paddingBottom,previousVideo.style.getPropertyPriority('padding-bottom')]),['7px','important']);
   assert.deepEqual(errors,[]);fs.writeFileSync('.test-media/player-loading-'+(native?'edge':'chrome')+'-verification.json',JSON.stringify({mode:native?'real Edge MV3':'Chrome userscript',evidence,native_pause_resume:true,native_seek:true,style_restoration:true},null,2)+'\n');
   console.log('PASS: '+(native?'real Edge MV3':'Chrome userscript')+' delayed real media, native timeline before metadata/after frame/resize/fullscreen/PPT, actual pause/resume/drag seek and style restoration.');
  }finally{release();await context.close();await browser?.close();}

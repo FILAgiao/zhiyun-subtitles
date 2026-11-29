@@ -171,7 +171,7 @@
     const month = typeof usage.month === 'string' && usage.month.match(/^(\d{4})-(0[1-9]|1[0-2])$/);
     if (month) periodLabel.textContent = ' · ' + month[1] + ' 年 ' + Number(month[2]) + ' 月（UTC）';
     $('member-quota').append(
-      quotaCard('AI 问答与语音共用调用', usage.request_limit, usage.requests, '次'),
+      quotaCard('AI 问答（含暴风吸入）与语音共用调用', usage.request_limit, usage.requests, '次'),
       quotaCard('语音时长', usage.audio_limit, usage.audio_seconds, '秒'),
       quotaCard('专用字幕翻译', usage.translation_limit, usage.translation_chars, '字符'),
     );

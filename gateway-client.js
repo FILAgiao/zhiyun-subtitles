@@ -2,7 +2,7 @@
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.ZYGateway=api;})(globalThis,function(){
 'use strict';
 const DEFAULT_ORIGIN='';
-const CLIENT_VERSION='0.20.124';
+const CLIENT_VERSION='0.20.143';
 function clientHeaders(){return {'X-Client-Version':CLIENT_VERSION,'X-Client-Channel':'userscript'};}
 const KEY='gateway-account-v1',APP='zhiyun-subtitles',CLIENT=globalThis.ZY_CLIENT_TYPE||'userscript';
 function baseURL(value){const u=new URL(String(value).trim());if(u.username||u.password||u.search||u.hash||!['/','/gateway','/gateway/'].includes(u.pathname)||(u.protocol!=='https:'&&!(u.protocol==='http:'&&['localhost','127.0.0.1'].includes(u.hostname))))throw Error('请填写 HTTPS 服务地址；本机调试可使用 http://127.0.0.1:8080');return u.origin+(u.pathname==='/'?'':'/gateway');}
@@ -169,16 +169,44 @@ function create({request,getValue,setValue}){
    }catch(error){finish(error);}
   });
  }
- function call(path,body,token=account().token,url=account().url){return new Promise((resolve,reject)=>{
+ function call(path,body,token=account().token,url=account().url,signal){return new Promise((resolve,reject)=>{
   const loginRequest=path==='/v1/auth/login',timeout=loginRequest?30000:15000;
   const timeoutMessage=loginRequest?'登录连接超时（30 秒），请稍后重新点击登录。':path==='/v1/me'?'额度读取超时，请点击「查看额度」重试。':'服务请求超时，请稍后重试。';
   let settled=false,handle,timer;
-  const finish=(error,data)=>{if(settled)return;settled=true;clearTimeout(timer);error?reject(error):resolve(data);};
+  const finish=(error,data)=>{if(settled)return;settled=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);error?reject(error):resolve(data);};
+  const abort=()=>{finish(signal.reason||new DOMException('Cancelled','AbortError'));try{handle?.abort?.();}catch(_){}};
   const timedOut=()=>{if(settled)return;finish(Error(timeoutMessage));try{handle?.abort?.();}catch(_){}};
   const target=baseURL(url)+path;
+  if(signal?.aborted){abort();return;}
+  signal?.addEventListener('abort',abort,{once:true});
   timer=setTimeout(timedOut,timeout);
   try{handle=request({method:body===undefined?'GET':'POST',url:target,anonymous:true,timeout,headers:{'Content-Type':'application/json','X-App-Id':APP,'X-Client-Type':CLIENT,...clientHeaders(),...(token?{Authorization:'Bearer '+token}:{})},...(body===undefined?{}:{data:JSON.stringify(body)}),onload:r=>{if(settled)return;try{const data=JSON.parse(r.responseText);if(r.status<200||r.status>=300){if(r.status===401&&token&&token===credential()){setValue(KEY,{url:account().url,token:''});refreshUI?.();changeListener?.();}const error=Error(data.error||'服务请求失败');error.status=r.status;error.code=data.error_code||'';throw error;}if(data.capabilities)setValue('gateway-capabilities-v1',data.capabilities);if(path==='/v1/me'&&token&&token===credential()&&baseURL(url)===baseURL(account().url))rememberAccess(data,token);finish(null,data);}catch(e){finish(e);}},onerror:()=>finish(Error('无法连接服务，请检查网络后重试；若启用了代理，请检查该服务地址的代理规则。')),ontimeout:timedOut,onabort:()=>finish(Error(loginRequest?'登录连接已中断，请重新点击登录。':'服务连接已中断，请重试。'))});}catch(e){finish(e);}
  });}
+ const storm={
+  async note(body){
+   const token=credential();
+   const profile=await ensureAccess();
+   if(profile.capabilities?.storm_reading!==true)throw Error('当前网关尚未启用暴风吸入整理。');
+   const result=await studyWrite('/v1/storm/notes',body,{account:token});
+   if(result.state==='complete')queueUsageRefresh();
+   return result;
+  },
+  async status(id){
+   const result=await studyWrite('/v1/storm/status',{id});
+   if(result.state==='complete'||result.state==='failed')queueUsageRefresh();
+   return result;
+  },
+ };
+ async function recognizePpt(image,signal){
+  const token=credential(),url=account().url;
+  signal?.throwIfAborted();
+  const profile=await ensureAccess();
+  signal?.throwIfAborted();
+  if(token!==credential()||url!==account().url)throw Error('学习账号已切换，请重新识别。');
+  if(profile.capabilities?.ppt_cloud_ocr!==true)throw Error('当前网关尚未配置火山引擎在线 OCR。');
+  if(!canUse('learning'))throw Error('当前账号未开通在线课件识别权限。');
+  return call('/v1/ppt/ocr',{image},token,url,signal);
+ }
  async function login(url,email,password){url=baseURL(DEFAULT_ORIGIN||url);const data=await call('/v1/auth/login',{email,password},null,url);if(typeof data.token!=='string'||!data.token)throw Error('登录响应异常');setValue(KEY,{url,token:data.token});if(data.permissions||data.membership)rememberAccess(data,data.token);return data;}
  async function logout(){
   const current=account(),extension=globalThis.ZYExtensionAccount;
@@ -249,7 +277,7 @@ function create({request,getValue,setValue}){
     quota.append(row);
    }
   };
-  const refresh=()=>{const signed=!!credential(),membership=accessToken===credential()?accessProfile?.membership:null,ready=accessToken===credential()&&!!accessProfile,paid=canUse('learning');if($('compact'))$('compact').textContent=signed?'🐥 上课爽':'🐥 上课爽 · 去登录';$('gateway-login-form').hidden=signed;$('gateway-member').hidden=!signed;$('gateway-name').textContent=signed?(profile||'我的学习账号'):'登录，继续你的学习';$('gateway-quota-section').hidden=!signed;$('gateway-basic-note').hidden=signed;$('gateway-intro').hidden=signed;$('gateway-state').textContent=!signed?'基础功能免登录可以使用':!ready?'已登录 · 正在读取套餐':membership?.state==='expired'||statusSummary()?.expired?(membership?.plan==='trial'?'已登录 · 免费体验已结束':'已登录 · 套餐已到期'):paid?'已登录 · '+({trial:'免费体验',pro:'PRO',ultra:'Ultra'}[membership?.plan]||'原有授权'):'已登录 · 免费账号（未充值）';$('gateway-avatar').replaceChildren();if(signed)$('gateway-avatar').textContent=(profile||'我').slice(0,1);else if(typeof ZY_STUDY_MASCOT!=='undefined'){const logo=document.createElement('img');logo.alt='';logo.src=ZY_STUDY_MASCOT;$('gateway-avatar').append(logo);}else $('gateway-avatar').textContent='爽';const summary=statusSummary();$('gateway-membership').hidden=!signed||!summary;if(summary){$('gateway-membership-title').textContent=summary.trial?'免费体验资格':'账号有效期';$('gateway-membership-value').textContent=summary.text;$('gateway-membership-deadline').textContent=summary.deadline;$('gateway-membership').dataset.ended=String(summary.expired);}$('gateway-plan-badge').hidden=!signed||!ready;$('gateway-plan-badge').textContent=summary?.trial?'免费体验':({pro:'PRO',ultra:'Ultra'}[membership?.plan]||(paid?'已开通':'基础免费'));if(accountButton){accountGuide.textContent=summary?.trial?summary.text:signed?'● 已登录':'○ 游客';accountGuide.title=summary?[summary.quota,summary.deadline].join(' · '):'';accountButton.textContent=signed?'账号':'登录';}for(const id of ['ai-open','ai-capture','slide-explain','transcript-open','web-ask','web-page-ask']){const b=$(id);if(b){b.dataset.loginRequired=String(!signed);b.title=signed?'':'登录后使用；点击查看账号';b.setAttribute('aria-disabled',String(!signed));}}if(!signed){usageData=null;permissions=null;}for(const id of ['ai-open','ai-capture','slide-explain','transcript-open','web-ask','web-page-ask','sync-toggle']){const b=$(id),feature=['ai-capture','web-page-ask'].includes(id)?'clips':id==='sync-toggle'?'speech':id==='transcript-open'?'learning_records':'learning';if(b){const preparing=feature==='speech'&&signed&&!accessReady();b.dataset.gatewayFeature=feature;b.dataset.loginRequired=String(!signed);b.dataset.featureBlocked=String(signed&&!canUse(feature)&&!preparing);b.setAttribute('aria-disabled',String(!canUse(feature)&&!preparing));b.title=preparing?'点击后等待账号与语音服务就绪':!signed?'登录后使用体验资格或套餐':!canUse(feature)?'申请体验或开通套餐后使用':'';}}renderQuota();const both=$('mode')?.querySelector('[value="both"]');if(both){both.textContent=signed&&!canUse('translation')?'中外对照（需开通套餐）':'中外对照';both.disabled=false;}previousAccess=canUse('learning');shadow.dispatchEvent(new CustomEvent('zy-account-state'));};refreshUI=refresh;
+  const refresh=()=>{const signed=!!credential(),membership=accessToken===credential()?accessProfile?.membership:null,ready=accessToken===credential()&&!!accessProfile,paid=canUse('learning');if($('compact'))$('compact').textContent=signed?'🐥 上课爽':'🐥 上课爽 · 去登录';$('gateway-login-form').hidden=signed;$('gateway-member').hidden=!signed;$('gateway-name').textContent=signed?(profile||'我的学习账号'):'登录，继续你的学习';$('gateway-quota-section').hidden=!signed;$('gateway-basic-note').hidden=signed;$('gateway-intro').hidden=signed;$('gateway-state').textContent=!signed?'基础功能免登录可以使用':!ready?'已登录 · 正在读取套餐':membership?.state==='expired'||statusSummary()?.expired?(membership?.plan==='trial'?'已登录 · 免费体验已结束':'已登录 · 套餐已到期'):paid?'已登录 · '+({trial:'免费体验',pro:'PRO',ultra:'Ultra'}[membership?.plan]||'原有授权'):'已登录 · 免费账号（未充值）';$('gateway-avatar').replaceChildren();if(signed)$('gateway-avatar').textContent=(profile||'我').slice(0,1);else if(typeof ZY_STUDY_MASCOT!=='undefined'){const logo=document.createElement('img');logo.alt='';logo.src=ZY_STUDY_MASCOT;$('gateway-avatar').append(logo);}else $('gateway-avatar').textContent='爽';const summary=statusSummary();$('gateway-membership').hidden=!signed||!summary;if(summary){$('gateway-membership-title').textContent=summary.trial?'免费体验资格':'账号有效期';$('gateway-membership-value').textContent=summary.text;$('gateway-membership-deadline').textContent=summary.deadline;$('gateway-membership').dataset.ended=String(summary.expired);}$('gateway-plan-badge').hidden=!signed||!ready;$('gateway-plan-badge').textContent=summary?.trial?'免费体验':({pro:'PRO',ultra:'Ultra'}[membership?.plan]||(paid?'已开通':'基础免费'));if(accountButton){accountGuide.textContent=summary?.trial?summary.text:signed?'● 已登录':'○ 游客';accountGuide.title=summary?[summary.quota,summary.deadline].join(' · '):'';accountButton.textContent=signed?'账号':'登录';}for(const id of ['ai-open','ai-capture','slide-explain','transcript-open','web-ask','web-page-ask']){const b=$(id);if(b){b.dataset.loginRequired=String(!signed);b.title=signed?'':'登录后使用；点击查看账号';b.setAttribute('aria-disabled',String(!signed));}}if(!signed){usageData=null;permissions=null;}for(const id of ['ai-open','ai-capture','slide-explain','transcript-open','web-ask','web-page-ask','sync-toggle']){const b=$(id),feature=['ai-capture','web-page-ask'].includes(id)?'clips':id==='sync-toggle'?'speech':id==='transcript-open'?'learning_records':'learning';if(b){const preparing=feature==='speech'&&signed&&!accessReady();b.dataset.gatewayFeature=feature;b.dataset.loginRequired=String(!signed);b.dataset.featureBlocked=String(signed&&!canUse(feature)&&!preparing);b.setAttribute('aria-disabled',String(feature!=='speech'&&!canUse(feature)&&!preparing));b.title=preparing?'点击后等待账号与语音服务就绪':feature==='speech'&&!canUse(feature)?'点击检查课堂字幕；语音校准需开通体验或套餐':!signed?'登录后使用体验资格或套餐':!canUse(feature)?'申请体验或开通套餐后使用':'';}}renderQuota();const both=$('mode')?.querySelector('[value="both"]');if(both){both.textContent=signed&&!canUse('translation')?'中外对照（需开通套餐）':'中外对照';both.disabled=false;}previousAccess=canUse('learning');shadow.dispatchEvent(new CustomEvent('zy-account-state'));};refreshUI=refresh;
   const run=async(fn)=>{if(busy)return;busy=true;box.querySelectorAll('button').forEach(b=>b.disabled=true);try{await fn();}catch(e){$('gateway-status').dataset.error='true';$('gateway-status').textContent=e.message;}finally{busy=false;box.querySelectorAll('button').forEach(b=>b.disabled=false);refresh();}};
   const usage=async()=>{const initial=!accessReady(),previous=JSON.stringify([accessToken,accessProfile?.permissions,accessProfile?.membership]),token=credential(),origin=account().url,data=await ensureAccess(true);if(!rememberAccess(data,token,origin))return;permissions=data.permissions||null;profile=data.username||data.email||'我的学习账号';const u=data.usage;usageData=u; $('gateway-status').dataset.error='false';$('gateway-status').textContent='额度已更新';refresh();if(previous!==JSON.stringify([accessToken,accessProfile?.permissions,accessProfile?.membership]))onChange({initial});};
   reloadAccess=usage;
@@ -384,7 +412,7 @@ function create({request,getValue,setValue}){
 
  }
 
- return{analytics,speechStream:{supported:streamSupported,bindTransport:bindSpeechStreamTransport},study:{account:credential,identity:studyIdentity,clipLimits:studyClipLimits,save:(body,options)=>studyWrite('/v1/study/conversations',body,options),saveClip:(body,options)=>studyWrite('/v1/study/clips',body,options)},prompts:{account:credential,list:()=>call('/v1/prompts'),save:body=>call('/v1/prompts/save',body),remove:body=>call('/v1/prompts/delete',body)},transport,configured,credential,login,logout,call,ensureAccess,mount,destroy:()=>{cleanupMounted();analytics?.destroy();},canUse,requireFeature,statusSummary,openAccount:(message='')=>showAccount(message),features:()=>({webSearch:!configured()||getValue('gateway-capabilities-v1',{}).web_search===true})};
+ return{analytics,storm,speechStream:{supported:streamSupported,bindTransport:bindSpeechStreamTransport},study:{account:credential,identity:studyIdentity,clipLimits:studyClipLimits,save:(body,options)=>studyWrite('/v1/study/conversations',body,options),saveClip:(body,options)=>studyWrite('/v1/study/clips',body,options)},prompts:{account:credential,list:()=>call('/v1/prompts'),save:body=>call('/v1/prompts/save',body),remove:body=>call('/v1/prompts/delete',body)},transport,configured,credential,login,logout,call,ensureAccess,recognizePpt,mount,destroy:()=>{cleanupMounted();analytics?.destroy();},canUse,requireFeature,statusSummary,openAccount:(message='')=>showAccount(message),features:()=>({webSearch:!configured()||getValue('gateway-capabilities-v1',{}).web_search===true})};
 }
 return{create,baseURL,accessSummary};
 });

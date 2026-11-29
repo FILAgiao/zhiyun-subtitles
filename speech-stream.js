@@ -138,12 +138,11 @@ function createSession(options){
    if(cancelReason)throw fault('cancelled',cancelReason);audioSource.prepare?.();
    attemptedCreate=true;report('connecting');const opening=await request('create',{request_id:requestId});created=typeof opening?.id==='string'&&opening.id.length>0;id=opening?.id||requestId;consume(opening);
    if(!terminal){report('listening');await startSource();}
-   nextPoll=clock.now();
    while(!terminal&&!failure&&!cancelReason){
     const now=clock.now();
     if(now-startedAt>(options.sessionTimeoutMs||maxSeconds*1000+20000))throw fault('stream_timeout','流式识别未及时返回结果');
     // Poll is interleaved with one upload at a time: at most one HTTPS request is active.
-    if(now>=nextPoll&&!queue.length){consume(await request('poll',{id,after_revision:lastRevision}));nextPoll=clock.now()+pollMs;if(terminal)break;}
+    if(sentAudio&&now>=nextPoll&&!queue.length){consume(await request('poll',{id,after_revision:lastRevision}));nextPoll=clock.now()+pollMs;if(terminal)break;}
     if(queue.length){
      // First frame goes out immediately. A slow proxy can combine only frames
      // already captured; never wait for a larger packet or change sample timing.
@@ -160,7 +159,7 @@ function createSession(options){
     }
     if(sourceStopped&&!finishSent){finishSent=true;finishedAt=clock.now();report('finishing');consume(await request('finish',{id}));continue;}
     if(finishSent&&clock.now()-finishedAt>(options.finalTimeoutMs||8000))throw fault('stream_final_timeout','音频已提交，但稳定识别结果未及时返回');
-    await wait(Math.min(80,Math.max(1,nextPoll-clock.now())));
+    await wait(sentAudio?Math.min(80,Math.max(1,nextPoll-clock.now())):80);
    }
    if(failure)throw failure;
    return {...(terminal||{matched:false,reason:cancelReason||'cancelled'}),cancelled:!!cancelReason,sentAudio,fallbackAllowed:false,recordedVideoStart,playbackRate,audioSeconds:acknowledgedSamples/SAMPLE_RATE,utterances:[...stable.values()],text:lastResult.text};

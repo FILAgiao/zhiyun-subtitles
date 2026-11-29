@@ -34,7 +34,8 @@ const fs=require('node:fs'),assert=require('node:assert/strict'),{chromium}=requ
   const pixels=async (source,points=[[.2,.2],[.8,.2],[.2,.8],[.8,.8]])=>page.evaluate(({source,points})=>new Promise((resolve,reject)=>{const i=new Image();i.onload=()=>{const c=document.createElement('canvas');c.width=i.width;c.height=i.height;const ctx=c.getContext('2d');ctx.drawImage(i,0,0);resolve({size:[c.width,c.height],colors:points.map(([x,y])=>[...ctx.getImageData(Math.floor(c.width*x),Math.floor(c.height*y),1,1).data].slice(0,3))});};i.onerror=reject;i.src=source;}),{source,points});
   const expectColors=value=>{const expected=[[220,40,40],[40,180,70],[30,90,220],[245,200,30]];for(let i=0;i<4;i++)for(let channel=0;channel<3;channel++)assert.ok(Math.abs(value.colors[i][channel]-expected[i][channel])<15,'PPT pixels '+i+': '+value.colors[i]);};
   const imageRect=before.image,center={x:imageRect.x+imageRect.width/2,y:imageRect.y+imageRect.height/2};
-  assert.equal(before.slide.height,730,'fullscreen PPT reserves 170 px');
+  const checkFocus=(slide,stageWidth)=>{assert.ok(Math.abs(slide.width-(stageWidth-12)*.64)<2);assert.ok(Math.abs(slide.height-slide.width*9/16)<2);};
+  checkFocus(before.slide,1440);
   const rendered=await ui.locator('#slide-viewport').screenshot();
   const edges=await pixels('data:image/png;base64,'+rendered.toString('base64'),[[.01,.45],[.99,.45]]);
   assert.ok(edges.colors.every(rgb=>rgb.every(channel=>channel>245)),'both white edges of the wide slide remain visible in the taller viewport');
@@ -45,8 +46,8 @@ const fs=require('node:fs'),assert=require('node:assert/strict'),{chromium}=requ
   // Middle capture must not leave the slide viewport in its left-button drag state.
   const manualGeometry=await page.evaluate(()=>values['ppt-free-window-v2']??null);
   await page.evaluate(()=>document.exitFullscreen());await page.waitForFunction(()=>!document.fullscreenElement);await page.waitForTimeout(180);
-  let windowed=await layout();assert.equal(windowed.fullscreen,undefined);assert.equal(windowed.slide.width,840,'PPT resizes to the windowed classroom after middle capture');assert.equal(windowed.slide.height,590);assert.equal(await ui.evaluate(host=>host.parentElement===document.body),true);
-  await page.setViewportSize({width:1000,height:700});await page.waitForTimeout(180);windowed=await layout();assert.equal(windowed.slide.width,700,'PPT still responds to viewport changes after the overlay consumed middle release');assert.equal(windowed.slide.height,530);
+  let windowed=await layout();assert.equal(windowed.fullscreen,undefined);checkFocus(windowed.slide,1200);assert.equal(await ui.evaluate(host=>host.parentElement===document.body),true);
+  await page.setViewportSize({width:1000,height:700});await page.waitForTimeout(180);windowed=await layout();checkFocus(windowed.slide,1000);
   await page.setViewportSize({width:1440,height:900});await page.waitForTimeout(180);await ui.locator('#focus-fullscreen').click();await page.waitForFunction(()=>document.fullscreenElement?.id==='player');await page.waitForTimeout(180);assert.deepEqual(await layout(),before,'re-entering fullscreen restores current PPT and video geometry');assert.deepEqual(await page.evaluate(()=>values['ppt-free-window-v2']??null),manualGeometry,'capture and fullscreen transitions preserve manual PPT geometry');
   // Exercise the shared launcher action and actual getSlide callback from the full installer.
   await ui.locator('#collapse').click();await ui.locator('#compact-explain').click();await page.waitForFunction(()=>aiBodies.length===2);const original=await pixels(await page.evaluate(()=>aiBodies[1].input.at(-1).content.find(x=>x.type==='input_image').image_url));assert.deepEqual(original.size,[1600,900]);expectColors(original);assert.doesNotMatch(await ui.locator('#ai-status').textContent(),/未授权|尚未授权/);assert.deepEqual(await layout(),before);assert.equal(await page.evaluate(()=>shares),0);assert.equal(await page.evaluate(()=>nativeCalls),0);assert.deepEqual(await page.evaluate(()=>otherRequests),[]);assert.ok((await page.evaluate(()=>schoolReads)).every(url=>url.startsWith('https://')));assert.deepEqual(errors,[]);

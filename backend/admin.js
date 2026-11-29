@@ -6,7 +6,7 @@ function saveLogin(value){try{value?sessionStorage.setItem(ADMIN_SESSION,value):
 let token=savedLogin(),generation=0,admin=false,activeTab='analytics',busy=false;
 const num=v=>Number(v||0).toLocaleString('zh-CN'),date=v=>v?new Date(v*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—';
 const planNames={free:'基础免费',trial:'免费体验',pro:'PRO',ultra:'Ultra',legacy:'原有授权'};
-const feature={translation:'逐句翻译',translation_context:'术语翻译',learning:'AI 讲解',alignment:'语音校准'},states={complete:'已完成',unknown:'待核对',reserved:'处理中'};
+const feature={translation:'逐句翻译',translation_context:'术语翻译',learning:'AI 讲解',alignment:'语音校准',storm_reading:'暴风吸入 · 单页 AI 整理'},states={complete:'已完成',unknown:'待核对',reserved:'处理中',released:'失败 · 已释放额度'};
 function notice(text,error=false){$('notice').textContent=text;$('notice').classList.toggle('error',error);}
 async function api(path,body,auth=token){
  const response=await fetch(prefix+path,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json','X-App-Id':APP,'X-Client-Type':'admin-web',...(auth?{Authorization:'Bearer '+auth}:{})},...(body===undefined?{signal:AbortSignal.timeout(15000)}:{body:JSON.stringify(body)}),credentials:'omit',cache:'no-store',redirect:'error'});
@@ -750,7 +750,8 @@ function renderAnalyticsUsers(){
   td(row,user.username||'未命名账号');td(row,user.last_seen?date(user.last_seen):'暂无记录');
   td(row,learningValue(user.lessons,coverage));td(row,learningValue(user.effective_seconds,coverage,analyticsDuration));
   td(row,analyticsNum(user.total_tokens));
-  td(row,analyticsKnown(user.completed_ai_calls)?analyticsNum(user.completed_ai_calls):'待更新');
+  td(row,analyticsKnown(user.completed_ai_calls)?analyticsNum(user.completed_ai_calls):'待更新',
+   analyticsKnown(user.completed_storm_calls)?'暴风吸入 '+analyticsNum(user.completed_storm_calls)+' 页':undefined);
   td(row,learningValue(user.ai_uses,coverage));
   body.append(row);
  }

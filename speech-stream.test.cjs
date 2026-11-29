@@ -161,6 +161,18 @@ function virtualClock(){
  return {now:()=>now,setTimeout(fn,delay){const id=nextId++;pending.set(id,{at:now+delay,fn});return id;},clearTimeout(id){pending.delete(id);},async drive(promise){let done=false,value,error;promise.then(result=>{done=true;value=result;},reason=>{done=true;error=reason;});for(let step=0;!done&&step<2000;step++){for(let i=0;i<30;i++)await Promise.resolve();if(done)break;let firstId=null,first=null;for(const [id,item] of pending)if(!first||item.at<first.at){first=item;firstId=id;}if(!first)throw Error('virtual stream stalled without timers');pending.delete(firstId);now=first.at;first.fn();}if(!done)throw Error('virtual stream exceeded the step bound');if(error)throw error;return value;}};
 }
 
+test('a delayed first audio frame uploads without an initial empty poll',async()=>{
+ const clock=virtualClock(),actions=[];
+ const source=sourceFixture(()=>clock.setTimeout(()=>source.emit(),200));
+ const session=createSession(basicOptions(source,async action=>{
+  actions.push([action,clock.now()]);
+  if(action==='push')return snapshot({result:{text:'first text',utterances:[final()]}});
+  return snapshot();
+ },{timers:clock,match:()=>({matched:true})}));
+ assert.equal((await clock.drive(session.run())).matched,true);
+ assert.deepEqual(actions,[['create',0],['push',200],['cancel',200]]);
+});
+
 test('slow 600 ms proxy merges already-captured frames to sustain real-time PCM without delaying the first packet',async()=>{
  const clock=virtualClock(),uploads=[],actions=[];let captured=0,stopped=false,active=0,maxActive=0;
  const source={prepare(){},start(handlers){for(let i=0;i<20;i++)clock.setTimeout(()=>{if(stopped)return;captured++;handlers.onChunk({pcm:pcm(3200),videoStart:100});},i*200);},stop(){stopped=true;}};

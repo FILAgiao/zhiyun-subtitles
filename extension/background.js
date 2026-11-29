@@ -7,8 +7,11 @@ const isSessionToken=value=>typeof value==='string'&&/^[A-Za-z0-9._~-]{8,4096}$/
 function allowedRequest(o,runtime=globalThis.chrome?.runtime){
  const u=new URL(o.url),method=(o.method||'GET').toUpperCase();
  if(u.protocol!=='https:'||u.username||u.password||u.hash)throw Error('Request denied');
- const gateway=u.origin===new URL(GATEWAY).origin&&/^\/gateway\/v1\/(?:auth\/(?:login|logout)|me|activity|analytics\/events|history|study\/(?:conversations|capabilities|clips)|prompts(?:\/(?:save|delete))?|ark\/responses|speech\/(?:submit|query|stream\/(?:create|push|poll|finish|cancel))|learning\/jobs\/(?:create|poll|cancel))$/.test(u.pathname)&&!u.search;
+ const gateway=u.origin===new URL(GATEWAY).origin&&/^\/gateway\/v1\/(?:auth\/(?:login|logout)|me|activity|analytics\/events|attendance\/mail|ppt\/ocr|history|study\/(?:conversations|capabilities|clips)|prompts(?:\/(?:save|delete))?|ark\/responses|storm\/(?:notes|status)|speech\/(?:submit|query|stream\/(?:create|push|poll|finish|cancel))|learning\/jobs\/(?:create|poll|cancel))$/.test(u.pathname)&&!u.search;
  if(u.pathname==='/gateway/v1/analytics/events'&&(method!=='POST'||typeof o.data!=='string'||o.data.length>65536))throw Error('Analytics request denied');
+ if(u.pathname==='/gateway/v1/attendance/mail'&&(method==='GET'?o.data!==undefined:method!=='POST'||typeof o.data!=='string'||o.data.length>1520000))throw Error('Attendance mail request denied');
+ if(u.pathname==='/gateway/v1/ppt/ocr'&&(method!=='POST'||typeof o.data!=='string'||o.data.length>2200032))throw Error('PPT OCR request denied');
+ if(u.pathname.startsWith('/gateway/v1/storm/')&&(method!=='POST'||typeof o.data!=='string'||o.data.length>40000))throw Error('Storm reading request denied');
  const school=(u.hostname==='cmc.zju.edu.cn'||u.hostname.endsWith('.cmc.zju.edu.cn'))&&method==='GET';
  if(!gateway&&!school||!['GET','POST'].includes(method)||school&&o.data)throw Error('Request denied');
  if(o.data!==undefined&&(typeof o.data!=='string'||o.data.length>7000000))throw Error('Request too large');
@@ -111,8 +114,42 @@ async function captureSenderTab(api,sender){
  captureQueues.set(windowId,pending);
  try{return await pending;}finally{if(captureQueues.get(windowId)===pending)captureQueues.delete(windowId);}
 }
+let pendingStormEntry=Promise.resolve();
+async function handleStormEntry(chrome,sender,action){
+ const storage=chrome.storage?.session,tab=sender.tab;
+ if(!storage||sender.id!==chrome.runtime.id||sender.frameId!==0||!Number.isInteger(tab?.id))return {ok:false};
+ let url;try{url=new URL(sender.url);}catch{return {ok:false};}
+ const school=url.origin==='https://classroom.zju.edu.cn';
+ const timetable=school&&/^\/(?:coursepage\/?)?$/.test(url.pathname);
+ const replay=school&&/^\/living(?:page|room)\/?$/.test(url.pathname)||
+   url.origin==='https://interactivemeta.cmc.zju.edu.cn'&&/^#\/replay(?:[/?]|$)/.test(url.hash);
+ const key=id=>'zy-storm-entry:'+id;
+ if(timetable&&action==='arm'){
+   await storage.set({[key(tab.id)]:Date.now()+12000});
+   return {ok:true};
+ }
+ if(timetable&&action==='clear'){
+   await storage.remove(key(tab.id));
+   return {ok:true};
+ }
+ if(!replay||action!=='consume')return {ok:false};
+ const params=new URLSearchParams(url.hash.split('?')[1]||url.search);
+ if(!params.get('course_id')||!params.get('sub_id'))return {ok:false};
+ const keys=[tab.id,tab.openerTabId].filter(Number.isInteger).map(key);
+ const values=await storage.get(keys);
+ const match=keys.find(k=>values[k]);
+ if(!match)return {ok:false};
+ await storage.remove(match);
+ return {ok:values[match]>=Date.now()};
+}
 if(typeof chrome!=='undefined'){
  chrome.runtime.onMessage.addListener((message,sender,respond)=>{
+  if(message?.type==='zy-storm-entry'){
+   const next=pendingStormEntry.then(()=>handleStormEntry(chrome,sender,message.action));
+   pendingStormEntry=next.catch(()=>{});
+   next.then(respond,()=>respond({ok:false}));
+   return true;
+  }
   if(message?.type==='zy-analytics-queue'){
    const tab=sender.tab?.id,storage=chrome.storage?.session;
    if(!storage||sender.id!==chrome.runtime.id||sender.frameId!==0||!Number.isInteger(tab)||!/^https?:\/\//.test(sender.url||''))return;
@@ -137,7 +174,7 @@ if(typeof chrome!=='undefined'){
   if(message?.type!=='zy-capture-visible')return;
   captureSenderTab(chrome,sender).then(data=>respond({ok:true,data}),error=>respond({ok:false,error:error.message||'浏览器原生截图暂不可用。'}));return true;
  });
- chrome.tabs?.onRemoved?.addListener(tab=>{void chrome.storage?.session?.remove('zy-analytics-queue:'+tab).catch(()=>{});});
+ chrome.tabs?.onRemoved?.addListener(tab=>{void chrome.storage?.session?.remove(['zy-analytics-queue:'+tab,'zy-storm-entry:'+tab]).catch(()=>{});});
  chrome.runtime.onConnect.addListener(port=>{
   if(port.name!=='zy-request'||port.sender?.id!==chrome.runtime.id||!/^https?:\/\//.test(port.sender?.url||'')){port.disconnect();return;}
   const controller=new AbortController();let started=false,timer,timedOut=false;

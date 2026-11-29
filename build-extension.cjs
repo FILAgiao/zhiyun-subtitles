@@ -16,6 +16,7 @@ const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_pro
  const releaseChannelDeclaration = "const RELEASE_CHANNEL='unpacked';";
  if (!backgroundSource.includes(releaseChannelDeclaration)) throw Error('Missing release channel declaration');
  fs.copyFileSync('extension/portal-bridge.js',path.join(dir,'portal-bridge.js'));
+ const obsoleteOcrFiles=['ppt-ocr.html','ppt-ocr-worker.js','tesseract.min.js','worker.min.js','tesseract-core-lstm.wasm.js','chi_sim.traineddata.gz','eng.traineddata.gz'];
  const manifest={manifest_version:3,name:'浙大上课爽',version,description:"网课不硬扛，浙大上课爽！实时翻译、放课加速、重点随地摘、AI 随时问 : )",permissions:['storage','contextMenus','activeTab'],host_permissions:['<all_urls>'],background:{service_worker:'background.js'},content_scripts:[{matches:['https://47.77.182.216.sslip.io/gateway/*'],js:['portal-bridge.js'],run_at:'document_start',all_frames:false},{matches:['https://*/*','http://*/*'],js:['content.js'],run_at:'document_idle',all_frames:false}],commands:{'zy-capture-page':{suggested_key:{default:'Ctrl+Shift+Y'},description:'截图并问当前页'}},action:{default_title:'浙大上课爽 · 登录与账号',default_icon:{16:'icon16.png',32:'icon32.png'}},icons:{16:'icon16.png',32:'icon32.png',48:'icon48.png',128:'icon128.png'},homepage_url:'https://47.77.182.216.sslip.io/gateway/',content_security_policy:{extension_pages:"script-src 'self'; object-src 'self'"}};
  fs.writeFileSync(path.join(dir,'manifest.json'),JSON.stringify(manifest,null,2)+'\n');
  const {chromium}=require('playwright');const browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe'});
@@ -31,9 +32,10 @@ const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_pro
   }
   const background = backgroundSource.replace(releaseChannelDeclaration, 'const RELEASE_CHANNEL=' + JSON.stringify(releaseChannel) + ';');
   fs.writeFileSync(path.join(releaseDir, 'background.js'), background);
+  for (const file of obsoleteOcrFiles) fs.rmSync(path.join(releaseDir,file),{force:true});
   const suffix = storeOnly ? `-${releaseChannel}` : '';
   const zip = path.resolve(`dist/zhiyun-subtitles-${version}${suffix}.zip`);
-  const files = storeOnly ? [...sharedFiles, 'background.js'] : [];
+  const files = [...sharedFiles, 'background.js'];
   cp.execFileSync('python', ['-c', [
    'from pathlib import Path',
    'from zipfile import ZipFile, ZIP_DEFLATED',

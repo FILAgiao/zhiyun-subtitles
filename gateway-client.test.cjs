@@ -9,7 +9,7 @@ test('production build pins gateway domain and cannot use vendor key while logge
  const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),vm=require('node:vm'),{execFileSync}=require('node:child_process');
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'gateway-build-'));
  try{
-  for(const f of ['package.json','load-onboarding-assets.cjs','load-card-quotes.cjs','build-userscript.cjs','diagram-render.js','zhiyun-subtitles.user.js','progressive-cache.bundle.js','cache-storage.js','study-ui.js','warm-theme.js','appearance-theme.js','card-render.bundle.js','classroom-media.js','speech-phonetics.bundle.js','speech-alignment.js','speech-stream.js','player-interactions.js','math-render.bundle.js','ai-learning.js','capture-bridge-client.js','translation-request.js','usage-analytics.js','gateway-client.js','web-assistant.js'])fs.copyFileSync(f,path.join(dir,f));
+  for(const f of ['package.json','load-onboarding-assets.cjs','load-card-quotes.cjs','build-userscript.cjs','diagram-render.js','zhiyun-subtitles.user.js','progressive-cache.bundle.js','cache-storage.js','study-ui.js','warm-theme.js','appearance-theme.js','card-render.bundle.js','classroom-media.js','storm-reading.js','attendance-reminder.js','ppt-ocr.js','speech-phonetics.bundle.js','speech-alignment.js','speech-stream.js','player-interactions.js','math-render.bundle.js','ai-learning.js','capture-bridge-client.js','translation-request.js','usage-analytics.js','gateway-client.js','web-assistant.js'])fs.copyFileSync(f,path.join(dir,f));
   const mermaid=require.resolve('@mermaid-js/tiny'),dist=path.join(dir,'node_modules','@mermaid-js','tiny','dist');
   fs.mkdirSync(dist,{recursive:true});
   fs.copyFileSync(mermaid,path.join(dist,'mermaid.tiny.js'));
@@ -18,7 +18,7 @@ test('production build pins gateway domain and cannot use vendor key while logge
   fs.cpSync('assets/onboarding',path.join(dir,'assets/onboarding'),{recursive:true});
   fs.mkdirSync(path.join(dir,'assets/quotes'));fs.copyFileSync('assets/quotes/quotes.json',path.join(dir,'assets/quotes/quotes.json'));
   const quotesPath=path.join(dir,'assets/quotes/quotes.json'),library=JSON.parse(fs.readFileSync(quotesPath,'utf8'));library.quotes.push({id:'editable-fixture',text:'名言库编辑示例句',author:'测试作者',sourceTitle:'夹具来源',source:'https://example.test/quote'});fs.writeFileSync(quotesPath,JSON.stringify(library));
-  execFileSync(process.execPath,['build-userscript.cjs'],{cwd:dir,env:{...process.env,GATEWAY_ORIGIN:'https://api.production.test'},stdio:'pipe'});
+  execFileSync(process.execPath,['build-userscript.cjs'],{cwd:dir,env:{...process.env,NODE_PATH:path.resolve('node_modules'),GATEWAY_ORIGIN:'https://api.production.test'},stdio:'pipe'});
   const script=fs.readFileSync(path.join(dir,'zhiyun-subtitles.user.js'),'utf8');assert.match(script,/名言库编辑示例句/,'editing the JSON library changes the built client');assert.match(script,/\/\/ @connect\s+api\.production\.test/);assert.ok(!script.includes('const DEFAULT_ORIGIN=\'\';'));
   const start=script.indexOf('/* Account and transport adapter;'),end=script.indexOf('const ZY_STUDY_MASCOT=',start);const context={URL,queueMicrotask};vm.createContext(context);vm.runInContext(script.slice(start,end),context);
   const api=context.ZYGateway.create({getValue:()=>({}),setValue(){},request(){throw Error('provider must not be contacted');}});assert.equal(api.configured(),true);assert.equal(api.credential(),'');
@@ -26,6 +26,24 @@ test('production build pins gateway domain and cannot use vendor key while logge
 });
 
 test('guest speech is rejected before any network request',async()=>{const {api,calls}=setup({url:'https://api.test'});const response=await new Promise(resolve=>api.transport({url:'https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit',headers:{'X-Api-Key':'guest-speech','X-Api-Request-Id':'task'},onload:resolve}));assert.equal(response.status,401);assert.equal(calls.length,0);});
+
+test('cloud PPT OCR requires current gateway capability and cancels the request on a scope change',async()=>{
+ const {api,calls}=setup({url:'https://api.test',token:'test-session'}),image='data:image/png;base64,AA==';
+ const unavailable=api.recognizePpt(image);
+ calls[0].onload({status:200,responseText:'{"permissions":{"learning":true},"capabilities":{}}'});
+ await assert.rejects(unavailable,/尚未配置/);
+ assert.equal(calls.length,1);
+ const refresh=api.ensureAccess(true);
+ calls[1].onload({status:200,responseText:'{"permissions":{"learning":true},"capabilities":{"ppt_cloud_ocr":true}}'});
+ await refresh;
+ const controller=new AbortController(),inflight=api.recognizePpt(image,controller.signal);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(calls[2].url,'https://api.test/v1/ppt/ocr');
+ assert.deepEqual(JSON.parse(calls[2].data),{image});
+ assert.equal(calls[2].headers.Authorization,'Bearer test-session');
+ controller.abort();
+ await assert.rejects(inflight,{name:'AbortError'});
+});
 
 test('expired session clears stored token',()=>{const {api,calls,storage}=setup({url:'https://api.test',token:'expired'});let status;api.transport({url:'https://ark.cn-beijing.volces.com/api/v3/responses',onload:r=>status=r.status});calls[0].onload({status:401});assert.equal(status,401);assert.equal(storage['gateway-account-v1'].token,'');});
 

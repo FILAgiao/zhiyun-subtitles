@@ -22,6 +22,12 @@ function voiceContent(element,parseTime){
  }).filter(row=>row.original);
 }
 function voiceRows(element,parseTime){return voiceContent(element,parseTime).filter(row=>Number.isFinite(row.start)).map(({element,...row})=>row);}
+function isLivingroom(){return location.hostname==='classroom.zju.edu.cn'&&/^\/livingroom\/?$/.test(location.pathname);}
+function liveTranscriptPane(){return isLivingroom()?document.querySelector('.spoken-language-body > .live-spoken-body'):null;}
+function liveTranscriptRows(element){
+ return [...(element?.querySelectorAll(':scope > .video-trans-item > p')||[])].map(text=>({element:text.parentElement,original:text.textContent.trim(),translation:''})).filter(row=>row.original);
+}
+function isLivingroomLiveVideo(video){return video?.id==='cmc_player_video'&&isLivingroom()&&!!document.querySelector('.header-status-living');}
 const imageSelector='#pane-ppt img,.note-ppt_item img,.ppt-section-wrapper .ppt-item-wrapper img';
 function imageURL(image){
  for(const raw of [image.getAttribute('data-src'),image.getAttribute('data-original'),image.currentSrc,image.getAttribute('src')]){
@@ -53,8 +59,23 @@ function isLive(video){
  const studentLive=/^#\/studentsrs(?:[/?]|$)/i.test(location.hash)&&stream&&getComputedStyle(stream).display!=='none';
  return /(?:^|[\/#?&=])live(?:[\/?&=]|$)/i.test(route)||!!video.srcObject||!!studentLive||(!Number.isFinite(video.duration)&&!!video.closest('.player-wrapper'));
 }
-function timeline(video){
- const live=isLive(video),ranges=[];
+// Paid OCR and reminders require positive classroom evidence. isLive also
+// supplies a player fallback while replay metadata is loading.
+function classroomMode(video,localPlayback=false){
+ if(!video)return '';
+ if(localPlayback)return 'replay';
+ if(location.hostname==='classroom.zju.edu.cn'){
+  if(/^\/livingpage\/?$/.test(location.pathname))return 'replay';
+  if(isLivingroom()&&document.querySelector('.header-status-living'))return isLivingroomLiveVideo(video)?'live':'';
+ }else if(location.hostname==='interactivemeta.cmc.zju.edu.cn'){
+  if(/^#\/live(?:[/?]|$)/i.test(location.hash))return 'live';
+  const stream=video.closest('#stream-list-wrapper');
+  if(/^#\/studentsrs(?:[/?]|$)/i.test(location.hash)&&(video.srcObject||stream&&getComputedStyle(stream).display!=='none'))return 'live';
+ }
+ return Number.isFinite(video.duration)&&video.duration>0?'replay':'';
+}
+function timeline(video,live=isLive(video)){
+ const ranges=[];
  if(live){try{for(let i=0;i<video.seekable.length;i++){const start=video.seekable.start(i),end=video.seekable.end(i);if(Number.isFinite(start)&&Number.isFinite(end)&&end>start)ranges.push([start,end]);}}catch{}}
  else if(Number.isFinite(video?.duration)&&video.duration>0)ranges.push([0,video.duration]);
  return{live,ranges,start:ranges[0]?.[0]||0,end:ranges.at(-1)?.[1]||0};
@@ -65,20 +86,27 @@ function seekTime(video,time){
  for(const [start,end] of ranges){const value=Math.max(start,Math.min(Math.max(start,end-.05),time)),d=Math.abs(value-time);if(d<distance){closest=value;distance=d;}}
  return closest;
 }
+function pairedLayout(bounds,videoRatio=16/9,slideRatio=4/3,focus=false){
+ const {left,top,width,height}=bounds;
+ const gap=Math.min(12,width*.02), usableHeight=height-Math.min(96,height*.18);
+ // In split view match the painted heights even for a 4:3 slide next to 16:9 video.
+ // In focus view divide available width 64:36, keeping both sources uncropped.
+ const relativeHeight=focus ? (36/64)*slideRatio/videoRatio : 1;
+ const slideHeight=Math.min((width-gap)/(slideRatio+relativeHeight*videoRatio),usableHeight/Math.max(1,relativeHeight));
+ const videoHeight=slideHeight*relativeHeight,slideWidth=slideHeight*slideRatio,videoWidth=videoHeight*videoRatio;
+ const x=left+(width-slideWidth-gap-videoWidth)/2,center=top+usableHeight/2;
+ return{slide:{left:x,top:center-slideHeight/2,width:slideWidth,height:slideHeight},
+        video:{left:x+slideWidth+gap,top:center-videoHeight/2,width:videoWidth,height:videoHeight}};
+}
 // A transformed live-player ancestor is the fixed containing block. Measure its
 // actual scale and origin instead of treating its local CSS coordinates as screen coordinates.
-function pairedLayout(bounds,videoRatio=16/9,slideRatio=4/3){
- const width=Math.max(160,Number(bounds.width)||160),height=Math.max(100,Number(bounds.height)||100),gap=Math.min(12,width*.02),lane=(width-gap)/2;
- const available={top:bounds.top||0,height:Math.max(100,height-76)};
- const fit=(left,ratio)=>{ratio=Number.isFinite(ratio)&&ratio>0?ratio:16/9;const w=Math.min(lane,available.height*ratio),h=w/ratio;return{left:left+(lane-w)/2,top:available.top+(available.height-h)/2,width:w,height:h};};
- return{slide:fit(bounds.left||0,slideRatio),video:fit((bounds.left||0)+lane+gap,videoRatio)};
-}
 function placeVideo(video,r){
  const values={position:'fixed',left:'0px',top:'0px',right:'auto',bottom:'auto',width:r.width+'px',height:r.height+'px',margin:'0','z-index':'20','object-fit':'contain',transform:'none',translate:'none',rotate:'none',scale:'none','box-sizing':'border-box','min-width':'0','min-height':'0','max-width':'none','max-height':'none'};
  for(const [key,value] of Object.entries(values))video.style.setProperty(key,value,'important');
+ for(const side of ['top','right','bottom','left'])video.style.setProperty('padding-'+side,'0px','important');
  const origin=video.getBoundingClientRect(),sx=origin.width/r.width||1,sy=origin.height/r.height||1;
  video.style.setProperty('width',r.width/sx+'px','important');video.style.setProperty('height',r.height/sy+'px','important');
  video.style.setProperty('left',(r.left-origin.left)/sx+'px','important');video.style.setProperty('top',(r.top-origin.top)/sy+'px','important');
 }
-root.ZYClassroomMedia={isClassroom,voicePane,voiceContent,voiceRows,slides,imageSelector,imageURL,isLive,timeline,seekTime,pairedLayout,placeVideo,videoStyleKeys:['width','height','margin','margin-left','margin-top','margin-right','margin-bottom','position','left','top','right','bottom','z-index','object-fit','transform','translate','rotate','scale','box-sizing','min-width','min-height','max-width','max-height']};
+root.ZYClassroomMedia={isClassroom,voicePane,voiceContent,voiceRows,liveTranscriptPane,liveTranscriptRows,isLivingroomLiveVideo,slides,imageSelector,imageURL,isLive,classroomMode,timeline,seekTime,pairedLayout,placeVideo,videoStyleKeys:['width','height','margin','margin-left','margin-top','margin-right','margin-bottom','padding-top','padding-right','padding-bottom','padding-left','position','left','top','right','bottom','z-index','object-fit','transform','translate','rotate','scale','box-sizing','min-width','min-height','max-width','max-height']};
 })(typeof globalThis!=='undefined'?globalThis:this);

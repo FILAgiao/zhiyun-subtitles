@@ -45,7 +45,13 @@ fs.mkdirSync('.test-media',{recursive:true});
      await page.evaluate(()=>{const shadow=document.getElementById('zy-subtitle-host').shadowRoot;shadow.getElementById('sync-result').dataset.available='true';shadow.getElementById('sync-result').hidden=false;shadow.getElementById('align-transcript').textContent='光信号变成了一些电荷信号。那电荷信号再根据后面的这个 A D C，就是模拟信号。';shadow.getElementById('align-status').textContent='第 2 次已匹配成功，时间差 +2 秒，当前结果已经生效，后续采样继续校验。';const li=document.createElement('li');li.textContent='第 2 次：识别已返回，已匹配当前课堂字幕。';shadow.getElementById('align-attempts').replaceChildren(li);});
      await page.waitForFunction(()=>document.getElementById('zy-subtitle-host').shadowRoot.getElementById('sync-live-status').textContent.includes('第 2 次'));
      assert.equal(await ui.locator('#align-attempts li').count(),1);assert.ok(await ui.locator('#sync-live-status').isVisible());assert.doesNotMatch(await ui.locator('#sync-live-status').textContent(),/第 [13] 次/);
-     for(const id of ['align-label','align-transcript','align-status','align-attempts'])assert.ok(await ui.locator('#'+id).isHidden(),id+' is a hidden compatibility data source');
+     for(const id of ['align-label','align-status','align-attempts'])assert.ok(await ui.locator('#'+id).isHidden(),id+' is a hidden compatibility data source');
+     const transcript=ui.locator('#align-transcript');
+     assert.ok(await transcript.isVisible());
+     const preview=await transcript.evaluate(e=>({left:e.scrollLeft,width:e.clientWidth,scrollWidth:e.scrollWidth,text:e.textContent,title:e.title}));
+     assert.equal(preview.text,preview.title);
+     assert.match(preview.text,/就是模拟信号。$/);
+     assert.ok(Math.abs(preview.left+preview.width-preview.scrollWidth)<=1,JSON.stringify(preview));
      const line=await ui.locator('#sync-live-status').evaluate(e=>{const style=getComputedStyle(e),box=e.getBoundingClientRect();return{whiteSpace:style.whiteSpace,overflow:style.overflow,textOverflow:style.textOverflow,height:box.height,lineHeight:parseFloat(style.lineHeight),title:e.title,text:e.textContent,clientWidth:e.clientWidth,scrollWidth:e.scrollWidth};});
      assert.equal(line.whiteSpace,'nowrap',detail);assert.equal(line.overflow,'hidden',detail);assert.equal(line.textOverflow,'ellipsis',detail);assert.ok(line.height<=line.lineHeight+1,JSON.stringify({name,native,width,theme,line}));assert.ok(line.title.includes('光信号变成了'),line.title);assert.ok(line.title.includes('第 2 次'),line.title);
      assert.equal(await ui.locator('#sync-manual-toggle').getAttribute('aria-expanded'),'true');assert.equal((await ui.locator('#sync-manual-toggle').textContent()).trim(),'−');
@@ -60,5 +66,5 @@ fs.mkdirSync('.test-media',{recursive:true});
    assert.deepEqual(errors,[]);assert.deepEqual(cloudRequests,[],'no cloud work is triggered');
   }finally{await context.close();if(browser)await browser.close();}
  }
- console.log('PASS: '+checks+' '+(native?'native Edge extension':'Chrome/Edge local fixture')+' layouts; warm/blue/glass at 320/390/1440; no wrapper background/border/padding/shadow; full available button width and original 42px height; shared +/- collapses latest feedback and manual controls; one ellipsized live line retains its full title; zero cloud/audio requests.');
+ console.log('PASS: '+checks+' '+(native?'native Edge extension':'Chrome/Edge local fixture')+' layouts; warm/blue/glass at 320/390/1440; no wrapper background/border/padding/shadow; full available button width and original 42px height; shared +/- collapses latest feedback and manual controls; recognition has its own line and follows the newest text; zero cloud/audio requests.');
 })().catch(e=>{console.error(e);process.exitCode=1;});

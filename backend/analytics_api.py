@@ -273,7 +273,7 @@ class AnalyticsMixin:
                 user_stats[user] = {'user_id': user, 'username': names.get(user, '账号 ' + str(user)),
                                     'last_seen': None, 'lessons': observed_value, 'effective_seconds': observed_value,
                                     'watch_seconds': observed_value, 'total_tokens': 0, 'ai_uses': observed_value,
-                                    'completed_ai_calls': 0}
+                                    'completed_ai_calls': 0, 'completed_storm_calls': 0}
             return user_stats[user]
         trend = {}
         for stamp in range(lo, hi, DAY):
@@ -283,6 +283,7 @@ class AnalyticsMixin:
                           'effective_seconds': 0, 'ai_uses': 0, 'ai_users': 0, 'screenshot_uses': 0,
                           'subtitle_uses': 0, 'translation_uses': 0, 'completed_ai_calls': 0,
                           'completed_ai_users': set(), 'completed_translation_calls': 0,
+                          'completed_storm_calls': 0, 'failed_storm_calls': 0,
                           'login_sessions': 0, 'login_users': 0}
         for login in login_rows:
             item = trend[login['day']]
@@ -315,12 +316,17 @@ class AnalyticsMixin:
                     item['speech_uses'] += 1
                     item['speech_seconds'] += call['seconds']
                 elif call['kind'] == 'ark':
-                    if call['feature'] == 'learning':
+                    if call['feature'] in ('learning', 'storm_reading'):
                         item['completed_ai_calls'] += 1
                         item['completed_ai_users'].add(call['user'])
                         user['completed_ai_calls'] += 1
+                        if call['feature'] == 'storm_reading':
+                            item['completed_storm_calls'] += 1
+                            user['completed_storm_calls'] += 1
                     elif call['feature'] in ('translation', 'translation_context'):
                         item['completed_translation_calls'] += 1
+            if call['state'] == 'released' and call['feature'] == 'storm_reading':
+                item['failed_storm_calls'] += 1
             daily_costs[day].add(call)
         feature_stats = []
         for feature in FEATURES:
@@ -351,6 +357,8 @@ class AnalyticsMixin:
         # A course_id is a recording/lesson ID, not a curriculum course ID.
         summary['unique_lessons'] = summary['unique_courses']
         summary['completed_call_users'] = len(completed_call_users)
+        summary['completed_storm_calls'] = sum(item['completed_storm_calls'] for item in trend.values())
+        summary['failed_storm_calls'] = sum(item['failed_storm_calls'] for item in trend.values())
         total_cost = TokenEstimate()
         for day, item in trend.items():
             available = activity_day is not None and activity_day <= day <= today
@@ -375,7 +383,8 @@ class AnalyticsMixin:
             item['unpriced_token_calls'] = price['unpriced_calls'] if day <= today else None
             if day > today:
                 for metric in ('tokens', 'input_tokens', 'output_tokens', 'requests', 'token_requests', 'speech_uses',
-                               'speech_seconds', 'completed_ai_calls', 'completed_ai_users', 'completed_translation_calls'):
+                               'speech_seconds', 'completed_ai_calls', 'completed_ai_users', 'completed_translation_calls',
+                               'completed_storm_calls', 'failed_storm_calls'):
                     item[metric] = None
         cohorts = defaultdict(list)
         for row in first:

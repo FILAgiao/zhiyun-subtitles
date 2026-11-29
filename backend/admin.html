@@ -81,9 +81,9 @@
         <div class="analytics-chart" data-chart aria-labelledby="analytics-ai-title"></div>
         <details class="analytics-chart-details">
           <summary>查看明细</summary>
-          <p class="analytics-footnote">模型调用取网关已完成记录。完整回答取扩展上报。</p>
+          <p class="analytics-footnote">完成调用包含问答和暴风吸入成功页。整理失败单列。完整回答取扩展上报。</p>
         <div class="table-wrap" tabindex="0" role="region" aria-labelledby="analytics-ai-title">
-          <table><thead><tr><th scope="col">日期</th><th scope="col" data-field="completed_ai_calls">完成调用</th><th scope="col" data-field="completed_ai_users">调用账号</th><th scope="col" data-field="ai_uses" data-source="learning">完整回答</th><th scope="col" data-field="ai_users" data-source="learning">回答账号</th></tr></thead><tbody id="analytics-ai-rows"></tbody></table>
+          <table><thead><tr><th scope="col">日期</th><th scope="col" data-field="completed_ai_calls">完成调用</th><th scope="col" data-field="completed_ai_users">调用账号</th><th scope="col" data-field="completed_storm_calls">暴风吸入成功页</th><th scope="col" data-field="failed_storm_calls">暴风吸入失败</th><th scope="col" data-field="ai_uses" data-source="learning">完整回答</th><th scope="col" data-field="ai_users" data-source="learning">回答账号</th></tr></thead><tbody id="analytics-ai-rows"></tbody></table>
         </div>
         </details>
       </section>
@@ -230,7 +230,7 @@
       </div>
       <fieldset class="permissions">
         <legend>套餐包含的功能</legend>
-        <label><input id="template-learning" type="checkbox">AI 问答 / PPT / 截图</label>
+        <label><input id="template-learning" type="checkbox">AI 问答 / PPT / 截图 / 暴风吸入</label>
         <label><input id="template-translation" type="checkbox">字幕翻译</label>
         <label><input id="template-speech" type="checkbox">语音智能校准</label>
       </fieldset>
@@ -284,7 +284,7 @@
       </div>
       <fieldset class="permissions">
         <legend>开通功能</legend>
-        <label><input id="quota-learning" type="checkbox">AI 问答 / PPT / 截图</label>
+        <label><input id="quota-learning" type="checkbox">AI 问答 / PPT / 截图 / 暴风吸入</label>
         <label><input id="quota-translation" type="checkbox">字幕翻译</label>
         <label><input id="quota-speech" type="checkbox">语音智能校准</label>
         <label><input id="quota-enabled" type="checkbox" checked>启用应用权限</label>

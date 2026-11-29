@@ -28,16 +28,22 @@ try:
     from .admin_api import AdminMixin, Fault, GRANT_FIELDS, PASSWORD_REQUIREMENTS, migrate, translation_limit, valid_new_password
     from .prompt_api import PromptMixin, migrate_prompts
     from .study_api import StudyMixin, migrate_study
+    from .attendance_api import AttendanceMixin, SCHEMA as ATTENDANCE_SCHEMA, FEEDBACK_PATH, POLL_SECONDS, feedback_origin, migrate_attendance
+    from . import ppt_ocr
     from .operations_api import OperationsMixin, migrate_operations
     from .analytics_api import AnalyticsMixin, migrate_analytics
     from .speech_stream import SpeechStreams
+    from .storm_notes import StormNotesMixin, SCHEMA as STORM_SCHEMA, NOTE_PATH as STORM_NOTE_PATH, STATUS_PATH as STORM_STATUS_PATH
 except ImportError:
     from admin_api import AdminMixin, Fault, GRANT_FIELDS, PASSWORD_REQUIREMENTS, migrate, translation_limit, valid_new_password
     from prompt_api import PromptMixin, migrate_prompts
     from study_api import StudyMixin, migrate_study
+    from attendance_api import AttendanceMixin, SCHEMA as ATTENDANCE_SCHEMA, FEEDBACK_PATH, POLL_SECONDS, feedback_origin, migrate_attendance
+    import ppt_ocr
     from operations_api import OperationsMixin, migrate_operations
     from analytics_api import AnalyticsMixin, migrate_analytics
     from speech_stream import SpeechStreams
+    from storm_notes import StormNotesMixin, SCHEMA as STORM_SCHEMA, NOTE_PATH as STORM_NOTE_PATH, STATUS_PATH as STORM_STATUS_PATH
 
 def month(): return time.strftime('%Y-%m',time.gmtime())
 def digest(value): return hashlib.sha256(value.encode()).hexdigest()
@@ -162,7 +168,7 @@ def official_stream(url,headers,body):
     except (urllib.error.HTTPError,urllib.error.URLError,TimeoutError,ValueError):
         raise Fault(502,'官方接口请求未完成，请稍后重试') from None
 
-class Gateway(AdminMixin, PromptMixin, StudyMixin, OperationsMixin, AnalyticsMixin):
+class Gateway(AdminMixin, PromptMixin, StudyMixin, OperationsMixin, AnalyticsMixin, AttendanceMixin, StormNotesMixin):
     hash_password=staticmethod(password_hash)
     def __init__(self,path,upstream=official,upstream_stream=official_stream):
         self.path,self.upstream,self.upstream_stream=str(path),upstream,upstream_stream
@@ -171,6 +177,9 @@ class Gateway(AdminMixin, PromptMixin, StudyMixin, OperationsMixin, AnalyticsMix
         Path(self.path).parent.mkdir(parents=True,exist_ok=True)
         with self.db() as db:
             db.executescript(SCHEMA)
+            db.executescript(ATTENDANCE_SCHEMA)
+            db.executescript(STORM_SCHEMA)
+            migrate_attendance(db)
             migrate(db)
             migrate_prompts(db)
             migrate_study(db)
@@ -180,10 +189,10 @@ class Gateway(AdminMixin, PromptMixin, StudyMixin, OperationsMixin, AnalyticsMix
         self.speech_streams=SpeechStreams(self)
     def capabilities(self):
         return {'web_search':os.environ.get('ALLOW_WEB_SEARCH')=='1',
-                'api_versions':[1],'learning_jobs':True,'speech_requires_login':True,
+                'api_versions':[1],'learning_jobs':True,'storm_reading':True,'speech_requires_login':True,
                 'analytics':True,'prompt_catalog':True,'membership':True,'guest_speech':False,'graceful_shutdown':True,
-                'speech_stream':self.speech_streams.configured(),'speech_stream_pcm':True,
-                'study_clips':True,'study_clip_limits':self.clip_limits(),'study_sync':True,'email_registration':True,'mail_configured':self.study_capabilities()['mail_configured'],
+                'speech_stream':self.speech_streams.configured(),'speech_stream_pcm':True,'ppt_cloud_ocr':ppt_ocr.configured(),
+                'study_clips':True,'study_clip_limits':self.clip_limits(),'study_sync':True,'email_registration':True,'mail_configured':self.study_capabilities()['mail_configured'],'attendance_reminders':True,'attendance_evidence':True,'attendance_replay_mail':True,
                 'compatibility':{'baseline':'0.20.48','version_header_required':False}}
     def client_metadata(self,headers):
         version=headers.get('X-Client-Version','')
@@ -293,7 +302,7 @@ class Gateway(AdminMixin, PromptMixin, StudyMixin, OperationsMixin, AnalyticsMix
         period = month()
         with self.db() as db:
             totals=dict(db.execute("""SELECT
-              COUNT(CASE WHEN translation_chars=0 THEN 1 END) AS requests,
+              COUNT(CASE WHEN translation_chars=0 AND state!='released' THEN 1 END) AS requests,
               COUNT(CASE WHEN translation_chars>0 THEN 1 END) AS translation_requests,
               COALESCE(SUM(translation_chars),0) AS translation_chars,
               COALESCE(SUM(total_tokens),0) AS total_tokens,
@@ -301,41 +310,47 @@ class Gateway(AdminMixin, PromptMixin, StudyMixin, OperationsMixin, AnalyticsMix
               COALESCE(SUM(output_tokens),0) AS output_tokens,
               COALESCE(SUM(web_search),0) AS web_search,
               COALESCE(SUM(seconds),0) AS audio_seconds,
-              COUNT(CASE WHEN state IN ('reserved','unknown') THEN 1 END) AS uncertain
+              COUNT(CASE WHEN state IN ('reserved','unknown') THEN 1 END) AS uncertain,
+              COUNT(CASE WHEN feature='storm_reading' AND state='complete' THEN 1 END) AS storm_pages
               FROM calls WHERE user=? AND app=? AND month=?""",(user,app,period)).fetchone())
             grant=db.execute('SELECT * FROM grants WHERE user=? AND app=?',(user,app)).fetchone()
             credit=self.monthly_credits(db,user,app,period)
         return {'month':period,**totals,'request_limit':grant['requests']+credit['requests'],
                 'audio_limit':grant['audio']+credit['audio'],'translation_limit':translation_limit(grant)}
     def reserve(self,user,app,kind,seconds=0,feature=None,*,translation_chars=0):
-        call=str(uuid.uuid4())
-        period = month()
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
-            limits=self.check_grant(db,user,app,feature)
-            used=db.execute('SELECT COUNT(CASE WHEN translation_chars=0 THEN 1 END),COALESCE(SUM(seconds),0),COALESCE(SUM(translation_chars),0) FROM calls WHERE user=? AND app=? AND month=?',(user,app,period)).fetchone()
-            if translation_chars:
-                if used[2]+translation_chars>translation_limit(limits):
-                    raise Fault(429,'本月专用字幕翻译字符额度不足','translation_quota_exhausted')
-            else:
-                credit=self.monthly_credits(db,user,app,period)
-                if used[0]>=limits['requests']+credit['requests'] or used[1]+seconds>limits['audio']+credit['audio']:
-                    raise Fault(429,'本月额度已用完','quota_exhausted')
-            active=db.execute("SELECT COUNT(*) FROM calls WHERE user=? AND state='reserved' AND created>?",(user,int(time.time())-180)).fetchone()[0]
-            if active>=2: raise Fault(429,'请等待当前请求完成','concurrency_limit',5)
-            db.execute('INSERT INTO calls(id,user,app,month,kind,state,seconds,created,translation_chars) VALUES(?,?,?,?,?,?,?,?,?)',(call,user,app,period,kind,'reserved',seconds,int(time.time()),translation_chars))
+            return self.reserve_call(db,user,app,kind,seconds,feature,translation_chars=translation_chars)
+    def reserve_call(self,db,user,app,kind,seconds=0,feature=None,*,translation_chars=0):
+        call=str(uuid.uuid4())
+        period=month()
+        limits=self.check_grant(db,user,app,feature)
+        used=db.execute("SELECT COUNT(CASE WHEN translation_chars=0 AND state!='released' THEN 1 END),COALESCE(SUM(seconds),0),COALESCE(SUM(translation_chars),0) FROM calls WHERE user=? AND app=? AND month=?",(user,app,period)).fetchone()
+        if translation_chars:
+            if used[2]+translation_chars>translation_limit(limits):
+                raise Fault(429,'本月专用字幕翻译字符额度不足','translation_quota_exhausted')
+        else:
+            credit=self.monthly_credits(db,user,app,period)
+            if used[0]>=limits['requests']+credit['requests'] or used[1]+seconds>limits['audio']+credit['audio']:
+                raise Fault(429,'本月额度已用完','quota_exhausted')
+        active=db.execute("SELECT COUNT(*) FROM calls WHERE user=? AND state='reserved' AND created>?",(user,int(time.time())-180)).fetchone()[0]
+        if active>=2: raise Fault(429,'请等待当前请求完成','concurrency_limit',5)
+        db.execute('INSERT INTO calls(id,user,app,month,kind,state,seconds,created,translation_chars) VALUES(?,?,?,?,?,?,?,?,?)',(call,user,app,period,kind,'reserved',seconds,int(time.time()),translation_chars))
         return call
     def state(self,call,state,usage=None):
-        usage=usage or {}
+        with self.db() as db:
+            self.update_call(db,call,state,usage)
+    def update_call(self,db,call,state,usage=None):
+        usage=usage if isinstance(usage,dict) else {}
         def number(v): return v if type(v) is int and v>=0 else 0
         details=usage.get('input_tokens_details')
         cached=details.get('cached_tokens') if isinstance(details,dict) else None
         if type(cached) is not int or not 0<=cached<=number(usage.get('input_tokens')):cached=None
-        with self.db() as db:
-            db.execute('UPDATE calls SET state=?,input_tokens=?,output_tokens=?,total_tokens=?,web_search=?,finished=?,cached_input_tokens=? WHERE id=?',(state,number(usage.get('input_tokens')),number(usage.get('output_tokens')),number(usage.get('total_tokens')),number((usage.get('tool_usage') or {}).get('web_search')),int(time.time()),cached,call))
+        tools=usage.get('tool_usage')
+        db.execute('UPDATE calls SET state=?,input_tokens=?,output_tokens=?,total_tokens=?,web_search=?,finished=?,cached_input_tokens=? WHERE id=?',(state,number(usage.get('input_tokens')),number(usage.get('output_tokens')),number(usage.get('total_tokens')),number(tools.get('web_search')) if isinstance(tools,dict) else 0,int(time.time()),cached,call))
     def handle(self,method,path,headers,body,ip,stream_sink=None):
         # Gate only new paid work; login, account reads and task polling stay available.
-        paid=method=='POST' and path in ('/v1/ark/responses','/v1/learning/jobs/create','/v1/speech/submit','/v1/speech/stream/create')
+        paid=method=='POST' and path in ('/v1/ark/responses','/v1/learning/jobs/create','/v1/speech/submit','/v1/speech/stream/create','/v1/ppt/ocr',STORM_NOTE_PATH)
         with self.lifecycle:
             if paid and self.draining:raise Fault(503,'服务正在更新，请稍后重试；本次请求未扣额度。','server_updating',5)
             self.active_requests+=1
@@ -387,6 +402,8 @@ class Gateway(AdminMixin, PromptMixin, StudyMixin, OperationsMixin, AnalyticsMix
         route=path.split('?',1)[0]
         admin_route=route.startswith('/v1/admin/')
         user=self.admin_auth(token,app,headers) if admin_route else self.auth(token,app,headers,route)
+        if method=='POST' and path in (STORM_NOTE_PATH,STORM_STATUS_PATH):
+            return self.storm_note(user['id'],app,path,body)
         if method=='POST' and path in ('/v1/learning/jobs/poll','/v1/learning/jobs/cancel'):
             return self.learning_job(user['id'],app,path,body)
         if method=='POST' and path.startswith('/v1/speech/stream/'):
@@ -441,6 +458,14 @@ class Gateway(AdminMixin, PromptMixin, StudyMixin, OperationsMixin, AnalyticsMix
         if method=='GET' and path=='/v1/me': return 200,{}, {**user,'app':app,'server_time':int(time.time()),'usage':self.usage(user['id'],app),'capabilities':self.capabilities(),'permissions':self.permissions(user['id'],app),'membership':self.membership(user['id'],app)}
         if method=='POST' and path=='/v1/activity': return 200,{}, {'ok':True,'server_time':int(time.time())}
         if method=='GET' and path=='/v1/history': return 200,{},self.history(user['id'])
+        if path=='/v1/attendance/mail': return self.attendance_request(method,path,user,app,body)
+        if method=='POST' and path=='/v1/ppt/ocr':
+            if app!='zhiyun-subtitles':raise Fault(403,'在线 OCR 仅用于上课爽。','ppt_ocr_app')
+            with self.db() as db:self.check_grant(db,user['id'],app,'learning')
+            image=ppt_ocr.image_payload(body)
+            self.throttle('ppt-ocr:'+str(user['id']),24)
+            self.throttle('ppt-ocr-day:'+str(user['id']),600,86400)
+            return 200,{}, {'text':ppt_ocr.recognize(image)}
         study_private=self.study_private(method,path,headers,body,user,app)
         if study_private is not None:return study_private
         if path in ('/v1/prompts','/v1/prompts/save','/v1/prompts/delete','/v1/admin/prompts','/v1/admin/prompts/save','/v1/admin/prompts/delete'):
@@ -517,7 +542,7 @@ class Gateway(AdminMixin, PromptMixin, StudyMixin, OperationsMixin, AnalyticsMix
             self.learning_slots.release();raise
         return 202,{}, {'id':key,'state':'pending','text':'','revision':0}
 
-    def ark(self,user,app,body,stream_sink=None):
+    def ark(self,user,app,body,stream_sink=None,*,tracked_call=None):
         key=os.environ.get('ARK_API_KEY')
         if not key: raise Fault(503,'尚未配置模型服务')
         if not body.get('model'):
@@ -591,8 +616,11 @@ class Gateway(AdminMixin, PromptMixin, StudyMixin, OperationsMixin, AnalyticsMix
             return result
         feature='translation' if seed_translation else 'learning'
         if any(isinstance(i.get('content'),str) and '字幕译者' in i['content'] for i in inputs): feature='translation_context'
-        call=self.reserve(user,app,'ark',feature='translation' if seed_translation else 'learning',
-                          translation_chars=text_size if seed_translation else 0)
+        if tracked_call:
+            call,feature=tracked_call
+        else:
+            call=self.reserve(user,app,'ark',feature='translation' if seed_translation else 'learning',
+                              translation_chars=text_size if seed_translation else 0)
         self.record_call_meta(call,body['model'],feature,images)
         settled=False
         try:
@@ -616,10 +644,10 @@ class Gateway(AdminMixin, PromptMixin, StudyMixin, OperationsMixin, AnalyticsMix
             status,_,result=self.upstream(ARK,{'Authorization':'Bearer '+key,'Content-Type':'application/json'},payload)
             if status!=200 or not isinstance(result,dict): raise Fault(502,'模型服务返回异常')
             result=decorate(result)
-            self.state(call,'complete' if result.get('usage') else 'unknown',result.get('usage'))
+            if not tracked_call:self.state(call,'complete' if result.get('usage') else 'unknown',result.get('usage'))
             return 200,{}, {k:result[k] for k in ('id','status','output','usage','warnings') if k in result}
         except Exception:
-            if not settled:self.state(call,'unknown')
+            if not settled and not tracked_call:self.state(call,'unknown')
             raise
     def speech(self,user,app,path,headers,body):
         with self.db() as db: db.execute('DELETE FROM jobs WHERE created<?',(int(time.time())-86400,))
@@ -679,7 +707,10 @@ def make_server(gateway,host='127.0.0.1',port=8080,allowed_web_origins=()):
             try:
                 self.connection.settimeout(15)
                 if origin:
-                    if not (os.environ.get('ALLOW_EXTENSION_ORIGINS')=='1' and re.fullmatch(r'chrome-extension://[a-p]{32}',origin)) and origin not in list(allowed_web_origins)+os.environ.get('ALLOWED_ORIGINS','').split(',')+[os.environ.get('PUBLIC_ORIGIN','')]: raise Fault(403,'来源未开通')
+                    # The feedback page suppresses referrers. Browsers can serialize its form Origin as null.
+                    feedback_origin_ok=origin==feedback_origin() or (origin=='null' and self.headers.get('Sec-Fetch-Site')=='same-origin' and self.headers.get('Sec-Fetch-Mode')=='navigate')
+                    feedback_form=self.command=='POST' and self.path.partition('?')[0]==FEEDBACK_PATH and feedback_origin_ok
+                    if not feedback_form and not (os.environ.get('ALLOW_EXTENSION_ORIGINS')=='1' and re.fullmatch(r'chrome-extension://[a-p]{32}',origin)) and origin not in list(allowed_web_origins)+os.environ.get('ALLOWED_ORIGINS','').split(',')+[os.environ.get('PUBLIC_ORIGIN','')]: raise Fault(403,'来源未开通')
                     extra={**extra,'Access-Control-Allow-Origin':origin,'Vary':'Origin','Access-Control-Expose-Headers':'X-Api-Status-Code, Retry-After, X-Request-Id, ETag'}
                 self.stream_headers=extra
                 if self.command=='OPTIONS': status,more,result=204,{'Access-Control-Allow-Methods':'GET,POST,DELETE,OPTIONS','Access-Control-Allow-Headers':'Authorization,Content-Type,X-App-Id,X-Api-Request-Id,X-Client-Type,X-Client-Version,X-Client-Channel,If-None-Match'},None
@@ -733,6 +764,15 @@ def make_server(gateway,host='127.0.0.1',port=8080,allowed_web_origins=()):
         def api_request(self,gateway):
             size=int(self.headers.get('Content-Length','0'))
             if self.headers.get('Transfer-Encoding') or not 0<=size<=7000000: raise Fault(413,'请求过大')
+            route,_,query=self.path.partition('?')
+            if route==FEEDBACK_PATH and self.command in ('GET','POST'):
+                from urllib.parse import parse_qsl
+                if size>512 or len(query)>512: raise Fault(413,'请求过大')
+                if self.command=='POST':
+                    if self.headers.get_content_type()!='application/x-www-form-urlencoded': raise Fault(415,'表单格式无效')
+                    query=self.rfile.read(size).decode('ascii')
+                return gateway.attendance_feedback(self.command,dict(parse_qsl(query,max_num_fields=4)))
+            if route=='/v1/attendance/mail' and size>1550000: raise Fault(413,'请求过大')
             if (self.command=='POST' or self.command=='DELETE' and size) and self.headers.get_content_type()!='application/json': raise Fault(415,'仅接受 JSON')
             body=json.loads(self.rfile.read(size)) if size else {}
             if not isinstance(body,dict): raise Fault(400,'JSON 格式无效')
@@ -765,9 +805,23 @@ def make_server(gateway,host='127.0.0.1',port=8080,allowed_web_origins=()):
 
 def serve_gateway(gateway,host='127.0.0.1',port=8080):
     server=make_server(gateway,host,port)
+    stop_reminders=threading.Event()
+    def send_reminders():
+        cleanup_after=0
+        while not stop_reminders.is_set():
+            try:
+                gateway.attendance_repeat_due()
+                if time.monotonic()>=cleanup_after:
+                    gateway.attendance_cleanup()
+                    cleanup_after=time.monotonic()+300
+            except Exception:
+                print('{"event":"attendance_worker_error"}',file=sys.stderr,flush=True)
+            stop_reminders.wait(POLL_SECONDS)
+    reminders=threading.Thread(target=send_reminders,name='attendance-reminders',daemon=True)
     def shutdown(signum,frame):
         if gateway.draining:return
         gateway.begin_drain()
+        stop_reminders.set()
         def finish():
             gateway.wait_for_drain(120)
             # Allow the last poll/JSON response to leave the handler before exit.
@@ -776,8 +830,12 @@ def serve_gateway(gateway,host='127.0.0.1',port=8080):
         threading.Thread(target=finish,daemon=True).start()
     signal.signal(signal.SIGTERM,shutdown)
     signal.signal(signal.SIGINT,shutdown)
+    reminders.start()
     try:server.serve_forever()
-    finally:server.server_close()
+    finally:
+        stop_reminders.set()
+        reminders.join(timeout=12)
+        server.server_close()
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description='Shared API gateway; Python 3.11+ stdlib')

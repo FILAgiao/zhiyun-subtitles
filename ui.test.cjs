@@ -175,7 +175,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
  // Edit overlays allow direct movement, and disappear so normal playback stays clickable.
  assert.ok(await ui.locator('#caption-edit-box').isHidden());await ui.locator('#settings-close').evaluate(e=>e.click());
  const originalVideo=await page.locator('#player > video').boundingBox();
- const videoHandle=await ui.locator('#video-edit-box span').boundingBox();
+ const videoHandle=await ui.locator('#video-edit-box').boundingBox();
  await page.mouse.move(videoHandle.x+30,videoHandle.y+10);await page.mouse.down();await page.mouse.move(videoHandle.x+90,videoHandle.y+40,{steps:5});await page.mouse.up();
  const draggedVideo=await page.locator('#player > video').boundingBox();assert.ok(draggedVideo.x>originalVideo.x+40);
  await openSettings('layout');await ui.locator('#edit-layout').click();await ui.locator('#settings-close').evaluate(e=>e.click());await page.waitForTimeout(150);
@@ -190,6 +190,12 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
  assert.equal(await ui.locator('#caption').evaluate(e=>getComputedStyle(e).pointerEvents),'none');
  await ui.locator('#settings-close').evaluate(e=>e.click());
  await openSettings('storage');await cacheClick('cache-details summary');await inSettings('storage',()=>ui.locator('#cache-progressive').uncheck());
+ await page.evaluate(()=>{
+  const video=document.querySelector('video');
+  Object.defineProperty(video,'readyState',{configurable:true,get:()=>1});
+  Object.defineProperty(video,'currentSrc',{configurable:true,get(){return this.src;}});
+  video.src=URL.createObjectURL(new Blob([]));
+ });
  await cacheClick('cache-download');assert.match(await ui.locator('#cache-status').textContent(),/不是可直接缓存/);
  await page.evaluate(()=>{const v=document.querySelector('video');v.load=()=>{};v.pause=()=>{window.testPaused=true;};v.play=()=>{window.playCalls=(window.playCalls||0)+1;window.testPaused=false;return Promise.resolve();};v.addEventListener('error',e=>e.stopImmediatePropagation(),true);v.setAttribute('src','https://vod.cmc.zju.edu.cn/test.mp4');window.fetch=async()=>{throw new Error('CORS blocked');};});
  await cacheClick('cache-download');await page.waitForTimeout(150);assert.match(await ui.locator('#cache-status').textContent(),/缓存完成/);assert.equal(await page.evaluate(()=>window.videoRequests),1);assert.ok(await page.evaluate(async()=>{const dir=await(await navigator.storage.getDirectory()).getDirectoryHandle('zhiyun-videos');for await(const file of dir.values()){if((await file.getFile()).size===16)return true;}return false;}));

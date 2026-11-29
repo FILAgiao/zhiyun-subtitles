@@ -87,15 +87,17 @@ def _smtp_settings():
     return host, port, sender, username, password, mode
 
 
-def smtp_mailer():
+def smtp_delivery():
     host, port, sender, username, password, mode = _smtp_settings()
 
-    def send(recipient, code):
+    def send(recipient, subject, content, *, attachments=()):
         message = EmailMessage()
         message['From'] = sender
         message['To'] = recipient
-        message['Subject'] = '上课爽 · 邮箱注册验证码'
-        message.set_content('你的邮箱验证码是：' + code + '\n\n验证码 10 分钟内有效，仅用于注册。请勿转发。若非本人操作，请忽略本邮件。')
+        message['Subject'] = subject
+        message.set_content(content)
+        for pixels, kind, filename in attachments:
+            message.add_attachment(pixels, maintype='image', subtype=kind, filename=filename)
         transport = smtplib.SMTP_SSL if mode == 'ssl' else smtplib.SMTP
         with transport(host, port, timeout=10, **({'context': ssl.create_default_context()} if mode == 'ssl' else {})) as client:
             if mode == 'starttls':
@@ -105,6 +107,15 @@ def smtp_mailer():
             if username:
                 client.login(username, password)
             client.send_message(message)
+    return send
+
+
+def smtp_mailer():
+    deliver = smtp_delivery()
+
+    def send(recipient, code):
+        deliver(recipient, '上课爽 · 邮箱注册验证码',
+                '你的邮箱验证码是：' + code + '\n\n验证码 10 分钟内有效，仅用于注册。请勿转发。若非本人操作，请忽略本邮件。')
     return send
 
 
