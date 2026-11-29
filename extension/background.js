@@ -7,7 +7,7 @@ const isSessionToken=value=>typeof value==='string'&&/^[A-Za-z0-9._~-]{8,4096}$/
 function allowedRequest(o,runtime=globalThis.chrome?.runtime){
  const u=new URL(o.url),method=(o.method||'GET').toUpperCase();
  if(u.protocol!=='https:'||u.username||u.password||u.hash)throw Error('Request denied');
- const gateway=u.origin===new URL(GATEWAY).origin&&/^\/gateway\/v1\/(?:auth\/(?:login|logout)|me|activity|analytics\/events|attendance\/mail|ppt\/ocr|history|study\/(?:conversations|capabilities|clips)|prompts(?:\/(?:save|delete))?|ark\/responses|storm\/(?:notes|status)|speech\/(?:submit|query|stream\/(?:create|push|poll|finish|cancel))|learning\/jobs\/(?:create|poll|cancel))$/.test(u.pathname)&&!u.search;
+ const gateway=u.origin===new URL(GATEWAY).origin&&/^\/gateway\/v1\/(?:auth\/(?:login|logout)|me|activity|analytics\/events|attendance\/mail|ppt\/ocr|history|study\/(?:conversations|capabilities|clips)|prompts(?:\/(?:save|delete))?|ark\/responses|storm\/(?:notes|status|pages)|speech\/(?:submit|query|stream\/(?:create|push|poll|finish|cancel))|learning\/jobs\/(?:create|poll|cancel))$/.test(u.pathname)&&!u.search;
  if(u.pathname==='/gateway/v1/analytics/events'&&(method!=='POST'||typeof o.data!=='string'||o.data.length>65536))throw Error('Analytics request denied');
  if(u.pathname==='/gateway/v1/attendance/mail'&&(method==='GET'?o.data!==undefined:method!=='POST'||typeof o.data!=='string'||o.data.length>1520000))throw Error('Attendance mail request denied');
  if(u.pathname==='/gateway/v1/ppt/ocr'&&(method!=='POST'||typeof o.data!=='string'||o.data.length>2200032))throw Error('PPT OCR request denied');

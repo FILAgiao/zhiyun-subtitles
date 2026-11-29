@@ -321,12 +321,13 @@ class AnalyticsMixin:
                         item['completed_ai_users'].add(call['user'])
                         user['completed_ai_calls'] += 1
                         if call['feature'] == 'storm_reading':
-                            item['completed_storm_calls'] += 1
-                            user['completed_storm_calls'] += 1
+                            item['completed_storm_calls'] += call['quota_units']
+                            user['completed_storm_calls'] += call['quota_units']
                     elif call['feature'] in ('translation', 'translation_context'):
                         item['completed_translation_calls'] += 1
-            if call['state'] == 'released' and call['feature'] == 'storm_reading':
-                item['failed_storm_calls'] += 1
+            if call['feature'] == 'storm_reading' and call['state'] in ('complete','released'):
+                requested = call['storm_pages_requested'] or 1
+                item['failed_storm_calls'] += requested - (call['quota_units'] if call['state']=='complete' else 0)
             daily_costs[day].add(call)
         feature_stats = []
         for feature in FEATURES:

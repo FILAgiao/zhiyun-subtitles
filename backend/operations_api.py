@@ -14,14 +14,14 @@ import time
 
 try:
     from .admin_api import Fault, translation_limit
-    from .pricing import ASREstimate, LEGACY_STREAM_MODEL, TokenEstimate, money, pricing_catalog
+    from .pricing import ASREstimate, LEGACY_STREAM_MODEL, TokenEstimate, metered_storm_failure, money, pricing_catalog
 except ImportError:
     from admin_api import Fault, translation_limit
-    from pricing import ASREstimate, LEGACY_STREAM_MODEL, TokenEstimate, money, pricing_catalog
+    from pricing import ASREstimate, LEGACY_STREAM_MODEL, TokenEstimate, metered_storm_failure, money, pricing_catalog
 
 COST_NOTE = '按配置的输入/输出/音频/工具单价估算，未含缓存折扣/阶梯与供应商优惠，实际以账单为准。实际账单尚未接入；图片已计入输入 Token，不重复计费。'
 RATE_FIELDS = ('input_per_million', 'output_per_million', 'audio_per_minute', 'web_search_per_call')
-METRICS = ('requests', 'translation_requests', 'released_requests', 'translation_chars', 'input_tokens', 'output_tokens', 'total_tokens', 'audio_seconds', 'images', 'web_search', 'uncertain')
+METRICS = ('requests', 'quota_requests', 'translation_requests', 'released_requests', 'translation_chars', 'input_tokens', 'output_tokens', 'total_tokens', 'audio_seconds', 'images', 'web_search', 'uncertain')
 
 
 def migrate_operations(db):
@@ -117,6 +117,8 @@ def add_call(target, call, cost):
     if call['kind'] == 'speech':
         target['_asr_estimate'].add(call)
     target['requests'] += 1
+    if call['translation_chars'] == 0 and call['state'] != 'released':
+        target['quota_requests'] += call['quota_units']
     target['translation_requests'] += int(call['translation_chars'] > 0)
     target['released_requests'] += int(call['state'] == 'released' and call['translation_chars'] == 0)
     target['translation_chars'] += call['translation_chars']
@@ -149,7 +151,7 @@ def finish_metrics(value):
 
 
 def call_cost(call, rates):
-    if call['state'] != 'complete' or not call['model']:
+    if (call['state'] != 'complete' and not metered_storm_failure(call)) or not call['model']:
         return None
     models = [call['model']]
     if call['kind'] == 'speech' and call['feature'] == 'alignment_stream' and call['model'] != LEGACY_STREAM_MODEL:
@@ -320,7 +322,6 @@ class OperationsMixin:
             grant['base_request_limit'] = grant['request_limit']; grant['base_audio_limit'] = grant['audio_limit']
             grant['request_limit'] += added['requests']; grant['audio_limit'] += added['audio']
             grant['translation_limit'] = translation_limit(grant)
-            stats['quota_requests'] = stats['requests'] - stats['translation_requests'] - stats['released_requests']
             grant['request_ratio'] = stats['quota_requests'] / grant['request_limit'] if grant['request_limit'] else None
             grant['audio_ratio'] = stats['audio_seconds'] / grant['audio_limit'] if grant['audio_limit'] else None
             grant['status'] = 'paused' if not grant['enabled'] or not grant['grant_enabled'] else 'expired' if grant['expires'] is not None and grant['expires'] <= now else 'active'

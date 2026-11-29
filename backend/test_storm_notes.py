@@ -6,7 +6,7 @@ import unittest
 from backend import test_server as fixture
 from backend.analytics_api import day_of
 from backend.server import Gateway
-from backend.storm_notes import NOTE_PATH, STATUS_PATH
+from backend.storm_notes import NOTE_PATH, PAGES_PATH, STATUS_PATH, stable_hash
 
 
 class StormNotesTests(unittest.TestCase):
@@ -20,6 +20,14 @@ class StormNotesTests(unittest.TestCase):
         result = {'summary': '老师解释了学习率。', 'paragraphs': [
             {'text': '学习率决定步长。', 'cues': [2 if self.invalid else 1]},
         ]}
+        content = json.loads(body['input'][-1]['content'])
+        if 'pages' in content:
+            result = {'pages':[
+                {'page':entry['page'], 'summary':f"第 {entry['page']} 页的概括",
+                 'paragraphs':[{'text':entry['cues'][0][1],
+                                'cues':[2 if self.invalid and entry['page']==2 else 1]}]}
+                for entry in reversed(content['pages'])
+            ]}
         return 200, {}, {'status': 'completed', 'output': [
             {'content': [{'type': 'output_text', 'text': json.dumps(result, ensure_ascii=False)}]},
         ], 'usage': {'input_tokens': 90, 'output_tokens': 30, 'total_tokens': 120}}
@@ -86,3 +94,73 @@ class StormNotesTests(unittest.TestCase):
         self.await_state(job['id'], 'complete')
         report = self.gateway.analytics_overview('zhiyun-subtitles', day_of(time.time()), day_of(time.time()))
         self.assertEqual((report['summary']['completed_storm_calls'], report['summary']['failed_storm_calls']), (1, 1))
+
+    def test_default_and_prompt_revisions_survive_edits_and_reuses(self):
+        self.prepare()
+        self.release.set()
+        with self.gateway.db() as db:
+            db.execute('UPDATE grants SET requests=5 WHERE user=1')
+        preset = self.call('/v1/prompts/save', {'label':'我的复习稿','prompt':'用条理清楚的复习口吻。','revision':0})[2]
+        selection = {'scope':'personal','id':preset['id'],'revision':1}
+        plain = self.await_state(self.call(NOTE_PATH, self.input)[2]['id'], 'complete')
+        with self.gateway.db() as db:
+            db.execute("UPDATE storm_notes SET page_key='' WHERE id=?", (plain['id'],))
+        self.assertEqual(self.call(NOTE_PATH, self.input | {'generate':False})[2]['id'], plain['id'])
+        first = self.await_state(self.call(NOTE_PATH, self.input | {'preset':selection})[2]['id'], 'complete')
+        self.assertIn('用条理清楚的复习口吻', self.events[-1]['input'][0]['content'])
+        self.assertNotEqual(first['id'], plain['id'])
+        self.assertEqual(self.call(NOTE_PATH, self.input | {'terms':'新 OCR 术语'})[2]['id'], plain['id'])
+        self.assertEqual(self.call(NOTE_PATH, self.input | {'preset':selection})[2]['id'], first['id'])
+        self.call('/v1/prompts/save', {'id':preset['id'],'label':'我的复习稿','prompt':'换一种说明方式。','revision':1})
+        self.fails(409, lambda:self.call(NOTE_PATH,self.input | {'preset':selection}))
+        second = self.await_state(self.call(NOTE_PATH, self.input | {'preset':selection | {'revision':2}})[2]['id'], 'complete')
+        self.call('/v1/prompts/delete', {'id':preset['id'],'revision':2})
+        key = stable_hash([self.input[field] for field in ('lesson','page','cues')])
+        versions = self.call(PAGES_PATH, {'pages':[key]})[2]['pages'][key]
+        self.assertEqual({row['id'] for row in versions}, {plain['id'],first['id'],second['id']})
+        self.assertEqual(self.call(STATUS_PATH, {'id':first['id']})[2]['label'],'我的复习稿 · v1')
+        self.assertEqual(self.call('/v1/me', method='GET')[2]['usage']['requests'],3)
+
+    def test_one_model_call_settles_only_the_successful_pages_and_reuses_them(self):
+        self.prepare()
+        self.invalid = True
+        with self.gateway.db() as db:
+            db.execute('UPDATE grants SET requests=3 WHERE user=1')
+        pages = [{'page':str(index), 'cues':[f'课件 {index} 的原话'], 'terms':''} for index in range(1,4)]
+        payload = {'lesson':self.input['lesson'],'pages':pages}
+        _, _, submitted = self.call(NOTE_PATH,payload)
+        ids = [note['id'] for note in submitted['results']]
+        self.assertEqual(self.call(NOTE_PATH,payload)[2],submitted)
+        self.assertEqual(self.call('/v1/me', method='GET')[2]['usage']['requests'],3)
+        self.fails(429, lambda:self.call('/v1/ark/responses',self.question))
+        self.release.set()
+        self.await_state(ids[0],'complete')
+        response = self.call(STATUS_PATH,{'ids':ids})[2]['results']
+        self.assertEqual([result['state'] for result in response],['complete','failed','complete'])
+        self.assertEqual(response[2]['note']['paragraphs'][0]['text'],'课件 3 的原话')
+        self.assertEqual(len(self.events),1)
+        self.assertEqual(len(json.loads(self.events[0]['input'][-1]['content'])['pages']),3)
+        usage = self.call('/v1/me', method='GET')[2]['usage']
+        self.assertEqual((usage['requests'],usage['storm_pages'],usage['total_tokens']),(2,2,120))
+        call = self.gateway.history()['calls'][0]
+        self.assertEqual((call['quota_units'],call['storm_pages_requested']),(2,3))
+        report = self.gateway.analytics_overview('zhiyun-subtitles',day_of(time.time()),day_of(time.time()))
+        self.assertEqual((report['trend'][0]['completed_ai_calls'],report['summary']['completed_storm_calls'],
+                          report['summary']['failed_storm_calls']),(1,2,1))
+        self.invalid = False
+        self.call(NOTE_PATH,payload)
+        self.await_state(ids[1],'complete')
+        self.assertEqual(len(self.events),2,'Only the failed page should make a new model request')
+        self.assertEqual(self.call('/v1/me',method='GET')[2]['usage']['requests'],3)
+        self.assertEqual(self.call(NOTE_PATH,payload)[0],200)
+        self.assertEqual(len(self.events),2)
+
+    def test_group_limit_and_insufficient_allowance_are_rejected_before_model_call(self):
+        self.prepare()
+        self.release.set()
+        pages = [{'page':str(index),'cues':['讲稿'], 'terms':''} for index in range(2)]
+        self.fails(429,lambda:self.call(NOTE_PATH,{'lesson':'lesson','pages':pages}))
+        oversized = [page | {'cues':['长'*5200]} for page in pages]
+        self.fails(400,lambda:self.call(NOTE_PATH,{'lesson':'lesson','pages':oversized}))
+        self.assertEqual(len(self.events),0)
+        self.assertEqual(self.call('/v1/me',method='GET')[2]['usage']['requests'],0)

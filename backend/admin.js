@@ -6,7 +6,7 @@ function saveLogin(value){try{value?sessionStorage.setItem(ADMIN_SESSION,value):
 let token=savedLogin(),generation=0,admin=false,activeTab='analytics',busy=false;
 const num=v=>Number(v||0).toLocaleString('zh-CN'),date=v=>v?new Date(v*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—';
 const planNames={free:'基础免费',trial:'免费体验',pro:'PRO',ultra:'Ultra',legacy:'原有授权'};
-const feature={translation:'逐句翻译',translation_context:'术语翻译',learning:'AI 讲解',alignment:'语音校准',storm_reading:'暴风吸入 · 单页 AI 整理'},states={complete:'已完成',unknown:'待核对',reserved:'处理中',released:'失败 · 已释放额度'};
+const feature={translation:'逐句翻译',translation_context:'术语翻译',learning:'AI 讲解',alignment:'语音校准',storm_reading:'暴风吸入 · AI 整理'},states={complete:'已完成',unknown:'待核对',reserved:'处理中',released:'失败 · 已释放额度'};
 function notice(text,error=false){$('notice').textContent=text;$('notice').classList.toggle('error',error);}
 async function api(path,body,auth=token){
  const response=await fetch(prefix+path,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json','X-App-Id':APP,'X-Client-Type':'admin-web',...(auth?{Authorization:'Bearer '+auth}:{})},...(body===undefined?{signal:AbortSignal.timeout(15000)}:{body:JSON.stringify(body)}),credentials:'omit',cache:'no-store',redirect:'error'});
@@ -35,7 +35,22 @@ function render(data){
  $('period').textContent=data.month+' · 月份按 UTC，记录按北京时间';$('period').dataset.general=$('period').textContent;
  const totals=data.totals;$('stats').replaceChildren();for(const [label,value,hint] of [['调用次数',totals.requests,'所有 APP 本月累计'],['Token',totals.total_tokens,'输入 '+num(totals.input_tokens)+' / 输出 '+num(totals.output_tokens)],['语音秒数',Math.round(totals.audio_seconds*100)/100,'本月提交的有效音频'],['截图数量',totals.images,'本月模型输入图片']]){const card=el('article',undefined,'stat');card.append(el('small',label),el('strong',num(value)),el('span',hint));$('stats').append(card);}
  const users=$('users-body');users.replaceChildren();if(admin)for(const u of data.users)for(const g of u.grants){const row=el('tr');td(row,u.username,u.email);td(row,(u.is_admin?'管理员':'用户')+' · '+(planNames[g.plan]||'原有授权')+(u.enabled===0?' · 已停用':''),['learning','translation','speech'].filter(k=>g[k]).map(k=>({learning:'AI',translation:'翻译',speech:'校准'}[k])).join(' / ')+(g.enabled===0?' · 应用已暂停':'')+(g.expires?' · 到期 '+date(g.expires):''));td(row,g.app);td(row,num(g.usage.requests)+' / '+num(g.usage.request_limit??g.request_limit));td(row,num(g.usage.total_tokens),g.usage.translation_chars==null?undefined:'专用翻译 '+num(g.usage.translation_chars)+' / '+num(g.usage.translation_limit)+' 字符');td(row,num(g.usage.audio_seconds)+' / '+num(g.usage.audio_limit??g.audio_limit));const cell=td(row,'');const edit=el('button','调整');edit.type='button';edit.addEventListener('click',()=>{editGrant(u,g);$('set-quota').scrollIntoView({block:'center',behavior:'smooth'});});cell.append(edit);users.append(row);}empty(users,7);filterUsers();const actions=$('actions-body');actions.replaceChildren();if(admin)for(const a of data.actions||[]){const row=el('tr');td(row,date(a.created),a.actor_name);td(row,a.target_name,a.app);td(row,({create_user:'创建账号',set_quota:'调整权限与额度',disable:'停用账号',enable:'恢复账号',reset_password:'重置密码',prompt_save:'保存官方提示词',prompt_delete:'删除官方提示词',credit:'追加本月额度',manual_credit:'人工记账与赠送',cost_rate:'配置模型费率',access_settings:'调整申请与充值渠道',registration_plan:'保存注册默认套餐',plan_template:'保存套餐配置'})[a.action]||a.action);let detail={};try{detail=JSON.parse(a.details||'{}');}catch{}td(row,Object.entries(detail).map(([k,v])=>({plan:'账号套餐',request_limit:'月调用次数',audio_limit:'月语音秒数',learning:'AI 问答',translation:'字幕翻译',speech:'语音校准',enabled:'应用启用',expires:'有效期'}[k]||k)+'：'+(k==='plan'?(planNames[v]||v):k==='expires'?(v?date(v):'长期'):typeof v==='boolean'?(v?'开':'关'):v)).join('；'));actions.append(row);}empty(actions,4);
- const calls=$('calls-body');calls.replaceChildren();for(const c of data.calls){const row=el('tr');td(row,date(c.created),c.username);td(row,c.app,feature[c.feature]||c.kind);td(row,c.model||c.kind,undefined,'model');td(row,num(c.input_tokens)+' / '+num(c.output_tokens),'总量 '+num(c.total_tokens));td(row,num(c.image_count)+' 张 / '+num(c.audio_seconds)+' 秒');td(row,states[c.state]||c.state,c.finished?'耗时约 '+Math.max(0,c.finished-c.created)+' 秒':'尚未结算','state');calls.append(row);}empty(calls,6);
+ const calls=$('calls-body');calls.replaceChildren();
+ for(const c of data.calls){
+  const row=el('tr');
+  td(row,date(c.created),c.username);
+  td(row,c.app,feature[c.feature]||c.kind);
+  td(row,c.model||c.kind,undefined,'model');
+  td(row,num(c.input_tokens)+' / '+num(c.output_tokens),'总量 '+num(c.total_tokens));
+  td(row,num(c.image_count)+' 张 / '+num(c.audio_seconds)+' 秒');
+  const storm=c.feature==='storm_reading';
+  const units=c.state==='released'?0:c.quota_units??1;
+  const detail=storm?('共 '+num(c.storm_pages_requested||1)+' 页 · '+(c.state==='reserved'?'预留 ':'结算 ')+num(units)+' 次')
+    :(c.finished?'耗时约 '+Math.max(0,c.finished-c.created)+' 秒':'尚未结算');
+  td(row,states[c.state]||c.state,detail,'state');
+  calls.append(row);
+ }
+ empty(calls,6);
  const sessions=$('sessions-body');sessions.replaceChildren();for(const s of data.sessions){const row=el('tr');td(row,s.username,s.email);td(row,s.app,[s.client,s.client_version||'版本未知',({"chrome-store":'Chrome 商店',"edge-store":'Edge 商店',unpacked:'本地测试',userscript:'油猴'})[s.client_channel]||'渠道未知'].join(' · '));td(row,date(s.started));td(row,date(s.last_seen));td(row,date(s.ended));const recent=!s.ended&&(s.expires==null||s.expires>Date.now()/1000)&&Date.now()/1000-s.last_seen<=90;td(row,s.ended?'已退出':s.expires!=null&&s.expires<Date.now()/1000?'会话已过期':recent?'最近 90 秒活跃':'暂未活动');sessions.append(row);}empty(sessions,6);
  $('login-panel').hidden=true;$('dashboard').hidden=false;$('account').hidden=false;tab(activeTab);
 }

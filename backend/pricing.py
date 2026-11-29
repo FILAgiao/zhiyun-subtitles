@@ -40,12 +40,17 @@ def money(value):
     return format(value.quantize(Decimal('.000001'), rounding=ROUND_HALF_UP), 'f')
 
 
+def metered_storm_failure(call):
+    return (call.get('state') == 'released' and call.get('feature') == 'storm_reading'
+            and any(type(call.get(key)) is int and call[key] > 0 for key in ('input_tokens','output_tokens')))
+
+
 def token_cost(call):
     """Return (cost, missing-cache-detail, reason); only exact known model IDs."""
     call = dict(call)
     if call.get('kind') == 'speech':
         return None, False, 'non_token_call'
-    if call.get('state') != 'complete':
+    if call.get('state') != 'complete' and not metered_storm_failure(call):
         return None, False, 'unsettled'
     rate = PRICES.get(call.get('model'))
     if rate is None:

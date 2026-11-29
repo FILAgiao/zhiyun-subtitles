@@ -33,7 +33,7 @@ try:
     from .operations_api import OperationsMixin, migrate_operations
     from .analytics_api import AnalyticsMixin, migrate_analytics
     from .speech_stream import SpeechStreams
-    from .storm_notes import StormNotesMixin, SCHEMA as STORM_SCHEMA, NOTE_PATH as STORM_NOTE_PATH, STATUS_PATH as STORM_STATUS_PATH
+    from .storm_notes import StormNotesMixin, migrate_storm_notes, NOTE_PATH as STORM_NOTE_PATH, STATUS_PATH as STORM_STATUS_PATH, PAGES_PATH as STORM_PAGES_PATH
 except ImportError:
     from admin_api import AdminMixin, Fault, GRANT_FIELDS, PASSWORD_REQUIREMENTS, migrate, translation_limit, valid_new_password
     from prompt_api import PromptMixin, migrate_prompts
@@ -43,7 +43,7 @@ except ImportError:
     from operations_api import OperationsMixin, migrate_operations
     from analytics_api import AnalyticsMixin, migrate_analytics
     from speech_stream import SpeechStreams
-    from storm_notes import StormNotesMixin, SCHEMA as STORM_SCHEMA, NOTE_PATH as STORM_NOTE_PATH, STATUS_PATH as STORM_STATUS_PATH
+    from storm_notes import StormNotesMixin, migrate_storm_notes, NOTE_PATH as STORM_NOTE_PATH, STATUS_PATH as STORM_STATUS_PATH, PAGES_PATH as STORM_PAGES_PATH
 
 def month(): return time.strftime('%Y-%m',time.gmtime())
 def digest(value): return hashlib.sha256(value.encode()).hexdigest()
@@ -178,7 +178,7 @@ class Gateway(AdminMixin, PromptMixin, StudyMixin, OperationsMixin, AnalyticsMix
         with self.db() as db:
             db.executescript(SCHEMA)
             db.executescript(ATTENDANCE_SCHEMA)
-            db.executescript(STORM_SCHEMA)
+            migrate_storm_notes(db)
             migrate_attendance(db)
             migrate(db)
             migrate_prompts(db)
@@ -189,7 +189,7 @@ class Gateway(AdminMixin, PromptMixin, StudyMixin, OperationsMixin, AnalyticsMix
         self.speech_streams=SpeechStreams(self)
     def capabilities(self):
         return {'web_search':os.environ.get('ALLOW_WEB_SEARCH')=='1',
-                'api_versions':[1],'learning_jobs':True,'storm_reading':True,'speech_requires_login':True,
+                'api_versions':[1],'learning_jobs':True,'storm_reading':True,'storm_reading_styles':True,'storm_grouped_notes':True,'speech_requires_login':True,
                 'analytics':True,'prompt_catalog':True,'membership':True,'guest_speech':False,'graceful_shutdown':True,
                 'speech_stream':self.speech_streams.configured(),'speech_stream_pcm':True,'ppt_cloud_ocr':ppt_ocr.configured(),
                 'study_clips':True,'study_clip_limits':self.clip_limits(),'study_sync':True,'email_registration':True,'mail_configured':self.study_capabilities()['mail_configured'],'attendance_reminders':True,'attendance_evidence':True,'attendance_replay_mail':True,
@@ -302,7 +302,7 @@ class Gateway(AdminMixin, PromptMixin, StudyMixin, OperationsMixin, AnalyticsMix
         period = month()
         with self.db() as db:
             totals=dict(db.execute("""SELECT
-              COUNT(CASE WHEN translation_chars=0 AND state!='released' THEN 1 END) AS requests,
+              COALESCE(SUM(CASE WHEN translation_chars=0 AND state!='released' THEN quota_units ELSE 0 END),0) AS requests,
               COUNT(CASE WHEN translation_chars>0 THEN 1 END) AS translation_requests,
               COALESCE(SUM(translation_chars),0) AS translation_chars,
               COALESCE(SUM(total_tokens),0) AS total_tokens,
@@ -311,7 +311,7 @@ class Gateway(AdminMixin, PromptMixin, StudyMixin, OperationsMixin, AnalyticsMix
               COALESCE(SUM(web_search),0) AS web_search,
               COALESCE(SUM(seconds),0) AS audio_seconds,
               COUNT(CASE WHEN state IN ('reserved','unknown') THEN 1 END) AS uncertain,
-              COUNT(CASE WHEN feature='storm_reading' AND state='complete' THEN 1 END) AS storm_pages
+              COALESCE(SUM(CASE WHEN feature='storm_reading' AND state='complete' THEN quota_units ELSE 0 END),0) AS storm_pages
               FROM calls WHERE user=? AND app=? AND month=?""",(user,app,period)).fetchone())
             grant=db.execute('SELECT * FROM grants WHERE user=? AND app=?',(user,app)).fetchone()
             credit=self.monthly_credits(db,user,app,period)
@@ -321,21 +321,21 @@ class Gateway(AdminMixin, PromptMixin, StudyMixin, OperationsMixin, AnalyticsMix
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             return self.reserve_call(db,user,app,kind,seconds,feature,translation_chars=translation_chars)
-    def reserve_call(self,db,user,app,kind,seconds=0,feature=None,*,translation_chars=0):
+    def reserve_call(self,db,user,app,kind,seconds=0,feature=None,*,translation_chars=0,quota_units=1):
         call=str(uuid.uuid4())
         period=month()
         limits=self.check_grant(db,user,app,feature)
-        used=db.execute("SELECT COUNT(CASE WHEN translation_chars=0 AND state!='released' THEN 1 END),COALESCE(SUM(seconds),0),COALESCE(SUM(translation_chars),0) FROM calls WHERE user=? AND app=? AND month=?",(user,app,period)).fetchone()
+        used=db.execute("SELECT COALESCE(SUM(CASE WHEN translation_chars=0 AND state!='released' THEN quota_units ELSE 0 END),0),COALESCE(SUM(seconds),0),COALESCE(SUM(translation_chars),0) FROM calls WHERE user=? AND app=? AND month=?",(user,app,period)).fetchone()
         if translation_chars:
             if used[2]+translation_chars>translation_limit(limits):
                 raise Fault(429,'本月专用字幕翻译字符额度不足','translation_quota_exhausted')
         else:
             credit=self.monthly_credits(db,user,app,period)
-            if used[0]>=limits['requests']+credit['requests'] or used[1]+seconds>limits['audio']+credit['audio']:
+            if used[0]+quota_units>limits['requests']+credit['requests'] or used[1]+seconds>limits['audio']+credit['audio']:
                 raise Fault(429,'本月额度已用完','quota_exhausted')
         active=db.execute("SELECT COUNT(*) FROM calls WHERE user=? AND state='reserved' AND created>?",(user,int(time.time())-180)).fetchone()[0]
         if active>=2: raise Fault(429,'请等待当前请求完成','concurrency_limit',5)
-        db.execute('INSERT INTO calls(id,user,app,month,kind,state,seconds,created,translation_chars) VALUES(?,?,?,?,?,?,?,?,?)',(call,user,app,period,kind,'reserved',seconds,int(time.time()),translation_chars))
+        db.execute('INSERT INTO calls(id,user,app,month,kind,state,seconds,created,translation_chars,quota_units) VALUES(?,?,?,?,?,?,?,?,?,?)',(call,user,app,period,kind,'reserved',seconds,int(time.time()),translation_chars,quota_units))
         return call
     def state(self,call,state,usage=None):
         with self.db() as db:
@@ -402,7 +402,7 @@ class Gateway(AdminMixin, PromptMixin, StudyMixin, OperationsMixin, AnalyticsMix
         route=path.split('?',1)[0]
         admin_route=route.startswith('/v1/admin/')
         user=self.admin_auth(token,app,headers) if admin_route else self.auth(token,app,headers,route)
-        if method=='POST' and path in (STORM_NOTE_PATH,STORM_STATUS_PATH):
+        if method=='POST' and path in (STORM_NOTE_PATH,STORM_STATUS_PATH,STORM_PAGES_PATH):
             return self.storm_note(user['id'],app,path,body)
         if method=='POST' and path in ('/v1/learning/jobs/poll','/v1/learning/jobs/cancel'):
             return self.learning_job(user['id'],app,path,body)

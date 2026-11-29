@@ -2,7 +2,7 @@
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.ZYGateway=api;})(globalThis,function(){
 'use strict';
 const DEFAULT_ORIGIN='';
-const CLIENT_VERSION='0.20.143';
+const CLIENT_VERSION='0.20.148';
 function clientHeaders(){return {'X-Client-Version':CLIENT_VERSION,'X-Client-Channel':'userscript'};}
 const KEY='gateway-account-v1',APP='zhiyun-subtitles',CLIENT=globalThis.ZY_CLIENT_TYPE||'userscript';
 function baseURL(value){const u=new URL(String(value).trim());if(u.username||u.password||u.search||u.hash||!['/','/gateway','/gateway/'].includes(u.pathname)||(u.protocol!=='https:'&&!(u.protocol==='http:'&&['localhost','127.0.0.1'].includes(u.hostname))))throw Error('请填写 HTTPS 服务地址；本机调试可使用 http://127.0.0.1:8080');return u.origin+(u.pathname==='/'?'':'/gateway');}
@@ -187,6 +187,7 @@ function create({request,getValue,setValue}){
    const token=credential();
    const profile=await ensureAccess();
    if(profile.capabilities?.storm_reading!==true)throw Error('当前网关尚未启用暴风吸入整理。');
+   if(body.preset && profile.capabilities?.storm_reading_styles!==true)throw Error('当前网关尚未支持按提示词保存不同整理稿。');
    const result=await studyWrite('/v1/storm/notes',body,{account:token});
    if(result.state==='complete')queueUsageRefresh();
    return result;
@@ -195,6 +196,27 @@ function create({request,getValue,setValue}){
    const result=await studyWrite('/v1/storm/status',{id});
    if(result.state==='complete'||result.state==='failed')queueUsageRefresh();
    return result;
+  },
+  async grouped(){
+   return (await ensureAccess()).capabilities?.storm_grouped_notes===true;
+  },
+  async batch(body){
+   const token=credential();
+   if(!await storm.grouped())throw Error('当前网关只支持一次发送 1 页。');
+   const result=await studyWrite('/v1/storm/notes',body,{account:token});
+   if(result.results?.some(note=>note.state==='complete'))queueUsageRefresh();
+   return result.results;
+  },
+  async statuses(ids){
+   const result=await studyWrite('/v1/storm/status',{ids});
+   if(result.results?.some(note=>note.state==='complete'||note.state==='failed'))queueUsageRefresh();
+   return result.results;
+  },
+  async pages(pages){
+   const token=credential();
+   const profile=await ensureAccess();
+   if(profile.capabilities?.storm_reading_styles!==true)return {pages:{}};
+   return studyWrite('/v1/storm/pages',{pages},{account:token});
   },
  };
  async function recognizePpt(image,signal){

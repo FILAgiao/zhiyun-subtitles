@@ -104,7 +104,7 @@ class AdminMixin:
         with self.db() as db:
             where='WHERE c.user=?' if user is not None else ''
             params=(user,) if user is not None else ()
-            calls=[dict(r) for r in db.execute('SELECT c.id,u.username,u.email,c.user,c.app,c.kind,c.feature,c.model,c.state,c.input_tokens,c.output_tokens,c.total_tokens,c.web_search,c.seconds AS audio_seconds,c.image_count,c.created,c.finished FROM calls c JOIN users u ON u.id=c.user '+where+' ORDER BY c.created DESC,c.rowid DESC LIMIT 100',params)]
+            calls=[dict(r) for r in db.execute('SELECT c.id,u.username,u.email,c.user,c.app,c.kind,c.feature,c.model,c.state,c.input_tokens,c.output_tokens,c.total_tokens,c.web_search,c.seconds AS audio_seconds,c.image_count,c.created,c.finished,c.quota_units,c.storm_pages_requested FROM calls c JOIN users u ON u.id=c.user '+where+' ORDER BY c.created DESC,c.rowid DESC LIMIT 100',params)]
             where='WHERE s.user=?' if user is not None else ''
             sessions=[dict(r) for r in db.execute('SELECT u.username,u.email,s.app,s.client,COALESCE(m.client_version,\'\') AS client_version,COALESCE(m.client_channel,\'unknown\') AS client_channel,s.started,s.last_seen,s.ended,s.expires FROM activity_sessions s JOIN users u ON u.id=s.user LEFT JOIN activity_client_metadata m ON m.hash=s.hash '+where+' ORDER BY s.started DESC,s.rowid DESC LIMIT 100',params)]
         return {'calls':calls,'sessions':sessions}
