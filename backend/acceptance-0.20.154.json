@@ -1,0 +1,155 @@
+{
+  "version": "0.20.154",
+  "backup": "/opt/zhiyun-gateway/backend/.rollback-release-0.20.154-20261130T130204Z",
+  "database_backup": "/data/gateway-before-0.20.154-20261130T130204Z.sqlite3",
+  "changed": [
+    "analytics_api.py",
+    "pricing.py",
+    "clips_api.py",
+    "clips.js",
+    "clips.css",
+    "speech_stream.py",
+    "study_api.py",
+    "storm_notes.py",
+    "attendance_api.py",
+    "operations_api.py",
+    "prompt_api.py",
+    "official-prompts.json",
+    "public_page.py",
+    "server.py",
+    "admin_api.py",
+    "admin.html",
+    "admin.css",
+    "admin.js",
+    "privacy.html",
+    "download.html",
+    "download.css",
+    "site.js",
+    "portal.css",
+    "portal.js",
+    "study.html",
+    "study.css",
+    "study.js",
+    "account.html",
+    "account.css",
+    "account.js",
+    "extension.zip",
+    "ppt_ocr.py",
+    "landing/brand-logo.png",
+    "landing/plugin-qr.png",
+    "landing/image-02.webp",
+    "landing/image-01.webp",
+    "landing/image-03.webp",
+    "landing/image-04.webp",
+    "landing/image-05.webp",
+    "landing/image-06.webp"
+  ],
+  "public_files": {
+    "clips.js": {
+      "bytes": 30090,
+      "sha256": "8ca4cb1d6768a66643939d047494b7c8cba297e0d181b09a9d1f71fa6dc454e1"
+    },
+    "clips.css": {
+      "bytes": 11393,
+      "sha256": "20112ff8d68157097efc1c74bfcbd0a5a5218f66cf12343ce73ddf87d3059217"
+    },
+    "admin.html": {
+      "bytes": 40072,
+      "sha256": "dbcbf486c3a23b5f05709bb55caa80a98d6adf860d48890be4c7619011455a79"
+    },
+    "admin.js": {
+      "bytes": 67555,
+      "sha256": "917a985b44c83465add72114ffadf16db7b34a9afc9443ebab1fc68ed687eefe"
+    },
+    "admin.css": {
+      "bytes": 33518,
+      "sha256": "91481956731e9b89c17f7b576fbc06e35ac1d66fa98df5610172aae2604786ab"
+    },
+    "privacy.html": {
+      "bytes": 11032,
+      "sha256": "08b9c5cabd1e989af802e28ba8dbc3e7af31ad30e9c02476394bd49e0058e541"
+    },
+    "download.html": {
+      "bytes": 14786,
+      "sha256": "f08bb23a1780924e6410625ac94600bb270062d05d8f7dd60c65b5bccd823e24"
+    },
+    "download.css": {
+      "bytes": 18786,
+      "sha256": "ee764b7c0632659dc037a0248ed7f73b14917df0e5158d0759a7bdab1c36815a"
+    },
+    "site.js": {
+      "bytes": 1352,
+      "sha256": "e5c18347c04e3fd0f2a6ff7c1ef2462c7ea67ecd4cf9ae3eeada8028b92a027c"
+    },
+    "portal.css": {
+      "bytes": 11158,
+      "sha256": "de7c32c1f86487009055e88c9b1bdfe32b24868bf13ce9fc6bb4e62a4fc502d3"
+    },
+    "portal.js": {
+      "bytes": 13879,
+      "sha256": "28130e0168eba2202e65ce9117ad398b0fa301cc51e0daf9c98a4c1b5f58292f"
+    },
+    "study.html": {
+      "bytes": 7201,
+      "sha256": "8ebe964ac8a919dfabf152f32f1e4ee6d4bcd160e7447306ea9e0619b992492b"
+    },
+    "study.css": {
+      "bytes": 10790,
+      "sha256": "dae52111b164544c99824abbae2540e84c235d17e79151e6846eeda9b0bd2dd6"
+    },
+    "study.js": {
+      "bytes": 11379,
+      "sha256": "ac1d3564e76138bc015cdd7ea235405119f6250b99bc09c650687bb5a6f0c760"
+    },
+    "account.html": {
+      "bytes": 10087,
+      "sha256": "1bd316ac5011e1c91f75a7817064b8f5fce196d6c6a9f9db30e556443faa0720"
+    },
+    "account.css": {
+      "bytes": 10726,
+      "sha256": "779a0e451f280c4dd0fd648f58dd3953323217edb5b0a8df9cd16dd9b5cf1350"
+    },
+    "account.js": {
+      "bytes": 14418,
+      "sha256": "3bcb934a9affc90834b4ec6a6adba48f0617a0db6c89f58055f4c31f547be69d"
+    },
+    "extension.zip": {
+      "bytes": 2210491,
+      "sha256": "86ae4a6c49240695cb921292dd6a9680cd7e814bd44ef54965fe259dc2e0ddd1"
+    },
+    "landing/brand-logo.png": {
+      "bytes": 16647,
+      "sha256": "d032bffde2189fdb2ef7a89001b4b08d77b9598a8209bfeb7f70bdabcf778d45"
+    },
+    "landing/plugin-qr.png": {
+      "bytes": 3201,
+      "sha256": "b1356d7b420108efb3bd2ddfd388fb794e42719777a57249701045976a0afd49"
+    },
+    "landing/image-02.webp": {
+      "bytes": 93362,
+      "sha256": "c388a454b1ee80469940adf0e0601fd91d3190696fcc126ecd2a282eceade995"
+    },
+    "landing/image-01.webp": {
+      "bytes": 80220,
+      "sha256": "118129817c6bc3eebec6fbf285fe4cff766b896870f760be3c943d75cb941027"
+    },
+    "landing/image-03.webp": {
+      "bytes": 110046,
+      "sha256": "489f400e9367dc74a209917e462bfb03e1af3265c92b12f1920239f99aa120a8"
+    },
+    "landing/image-04.webp": {
+      "bytes": 101578,
+      "sha256": "491b18d1d15ff3ca864e19f95b635876cb9be136eea04b8e7300e53a4b4197cb"
+    },
+    "landing/image-05.webp": {
+      "bytes": 126906,
+      "sha256": "4178877027782200c8af3031a4984d322ff939b49e4203dfaca145bc1dcb44a9"
+    },
+    "landing/image-06.webp": {
+      "bytes": 111354,
+      "sha256": "c3d55abed0b877a07ea89fc2e3fb158b0dfe0b77f3170f291ca8c64a0e3916a7"
+    }
+  },
+  "health": "ok",
+  "url": "https://47.77.182.216.sslip.io/gateway/download"
+}

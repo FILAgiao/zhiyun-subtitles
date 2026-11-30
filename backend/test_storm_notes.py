@@ -61,6 +61,9 @@ class StormNotesTests(unittest.TestCase):
         completed = self.await_state(job['id'], 'complete')
         self.assertEqual(completed['note']['paragraphs'][0]['cues'], [1])
         self.assertEqual(len(self.events), 1)
+        prompt = self.events[0]['input'][0]['content']
+        self.assertIn('最多 24 个字', prompt)
+        self.assertIn('Markdown 的 **加粗**', prompt)
         usage = self.call('/v1/me', method='GET')[2]['usage']
         self.assertEqual((usage['requests'], usage['storm_pages'], usage['total_tokens']), (1, 1, 120))
         copy = Gateway(self.gateway.path, self.upstream)
@@ -139,6 +142,9 @@ class StormNotesTests(unittest.TestCase):
         self.assertEqual([result['state'] for result in response],['complete','failed','complete'])
         self.assertEqual(response[2]['note']['paragraphs'][0]['text'],'课件 3 的原话')
         self.assertEqual(len(self.events),1)
+        prompt = self.events[0]['input'][0]['content']
+        self.assertIn('最多 24 个字', prompt)
+        self.assertIn('**学习率**决定更新步长', prompt)
         self.assertEqual(len(json.loads(self.events[0]['input'][-1]['content'])['pages']),3)
         usage = self.call('/v1/me', method='GET')[2]['usage']
         self.assertEqual((usage['requests'],usage['storm_pages'],usage['total_tokens']),(2,2,120))

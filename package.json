@@ -1,12 +1,12 @@
 {
   "name": "zhiyun-subtitles",
-  "version": "0.20.148",
+  "version": "0.20.154",
   "private": true,
   "description": "浙大上课爽：网课不硬扛，浙大上课爽！同步字幕、PPT 讲解与本机缓存。",
   "scripts": {
     "test": "node --test subtitle.test.cjs translation-sync.test.cjs translation-prefetch.test.cjs cache-close.test.cjs ai-learning.test.cjs translation-reliability.test.cjs speech-alignment.test.cjs speech-stream.test.cjs",
     "test:sync:button": "node sync-button-ui.test.cjs && node sync-button-ui.test.cjs --extension",
-    "test:storm": "python -m unittest backend.test_storm_notes && node storm-reading-ui.test.cjs && node storm-reading-ui.test.cjs --extension",
+    "test:storm": "python -m unittest backend.test_storm_notes && node storm-reading-ui.test.cjs && node storm-reading-ui.test.cjs --sync && node storm-reading-ui.test.cjs --extension",
     "test:speech": "node --test subtitle.test.cjs speech-alignment.test.cjs speech-stream.test.cjs gateway-client.test.cjs && python -m unittest backend.test_speech_stream backend.test_speech_handshake backend.test_speech_http && node speech-sync-ui.test.cjs && node speech-sync-ui.test.cjs --extension",
     "test:ui": "node ui.test.cjs && node playback-ui.test.cjs && node player-edge-ui.test.cjs && node translation-sync-ui.test.cjs && node course-route-ui.test.cjs && node ai-learning-ui.test.cjs && node simple-ui.test.cjs && node question-history-ui.test.cjs && node ppt-thumbnails-ui.test.cjs && node ppt-sync-ui.test.cjs",
     "build:stream": "node build-stream.cjs",
