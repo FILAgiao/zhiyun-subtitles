@@ -8,9 +8,13 @@ function groupPages(slides, cues, videoTime, pptOffset){
   }));
   const timed = pages.filter(page => page.start !== null).sort((a,b) => a.start-b.start);
   const unassigned = [];
+  const occurrences = new Map();
   for(const cue of cues){
     const start = videoTime(cue.start), end = videoTime(cue.end);
-    const line = {text:cue.original, start, boundary:false};
+    const cueKey = JSON.stringify([cue.start,cue.original]);
+    const occurrence = occurrences.get(cueKey)||0;
+    occurrences.set(cueKey,occurrence+1);
+    const line = {key:cueKey+':'+occurrence, text:cue.original, start, boundary:false};
     let low=0, high=timed.length;
     while(low<high){
       const middle=(low+high)>>>1;
@@ -36,6 +40,8 @@ async function digest(value){
 
 const syncInterval=20*60;
 const sampleLength=12;
+const wheelPageDistance=100;
+const wheelGestureGap=180;
 
 function syncTargets(cues,duration){
   const slots=new Map();
@@ -133,6 +139,8 @@ async function recordSample({source,crossOrigin,time,seconds=sampleLength,signal
 }
 
 const standardStyle={key:'standard',label:'AI 整理稿',option:'普通整理'};
+const maxBatchPages=5;
+const noteCacheLimit=40;
 
 function mountTimetable(){
   const extension=runtime();
@@ -142,7 +150,7 @@ function mountTimetable(){
   const section=document.createElement('style');
   section.textContent='.zy-storm-timetable{display:inline-block;margin:3px 0 0 3px;padding:2px 6px;border:1px solid currentColor;border-radius:5px;background:#fff;color:#284d87;font:inherit;font-size:11px;font-weight:600;line-height:1.4;cursor:pointer;white-space:nowrap}';
   document.head.append(section);
-  let timer, pendingClick=null, sourcePath='', releaseTimer;
+  let timer, navigation=Promise.resolve(), normalClick=0, sourcePath='', releaseTimer;
   function update(){
     if(sourcePath && sourcePath!==location.pathname && /^\/living(?:room|page)\/?$/.test(location.pathname)){
       location.reload();
@@ -158,22 +166,28 @@ function mountTimetable(){
       button.type='button';
       button.className='zy-storm-timetable';
       button.textContent='暴风吸入';
-      button.onclick=async event=>{
+      button.onclick=event=>{
         event.preventDefault();
         event.stopPropagation();
-        if(pendingClick)return;
-        const click={};
-        pendingClick=click;
-        try{
-          const response=await extension.sendMessage({type:'zy-storm-entry',action:'arm'});
-          if(response?.ok && pendingClick===click && card.isConnected){
+        const revision=normalClick;
+        button.disabled=true;
+        navigation=navigation.then(async()=>{
+          try{
+            if(revision!==normalClick||!card.isConnected)return;
+            const response=await extension.sendMessage({type:'zy-storm-entry',action:'arm'});
+            if(revision!==normalClick||!card.isConnected)return;
+            if(!response?.ok)throw Error('entry unavailable');
+            button.textContent='暴风吸入';
             sourcePath=location.pathname;
             clearTimeout(releaseTimer);
             releaseTimer=setTimeout(()=>{sourcePath='';},12000);
             card.click();
+          }catch{
+            button.textContent='重试暴风吸入';
+          }finally{
+            button.disabled=false;
           }
-        }catch{}
-        finally{if(pendingClick===click)pendingClick=null;}
+        });
       };
       status.after(button);
       buttons.set(card,button);
@@ -183,7 +197,7 @@ function mountTimetable(){
     // A real click on the school's regular replay card supersedes a pending reading intent.
     if(!event.isTrusted || event.target.closest?.('.zy-storm-timetable'))return;
     if(event.target.closest?.(selector)){
-      pendingClick=null;
+      normalClick++;
       sourcePath='';
       clearTimeout(releaseTimer);
       void extension.sendMessage({type:'zy-storm-entry',action:'clear'}).catch(()=>{});
@@ -196,8 +210,47 @@ function mountTimetable(){
   update();
 }
 
-function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepareVideo, onClose, getValue, setValue,
-  openQuestion, openConversation, closeAssistant, translateCaption, openTranslationSettings}){
+function placeReplayEntry(doc, entry) {
+  const header=Array.from(doc.querySelectorAll('header,[role=banner],.header-wrapper,.header_wrap,.living-header,.page-header,.header')).find(node=>{
+    const box=node.getBoundingClientRect();
+    return box.top<90&&box.bottom>0&&box.height<=120&&box.width>=doc.documentElement.clientWidth/2;
+  });
+  // Some school players use a div without a header role. Their replay actions identify the top row.
+  const text=doc.createTreeWalker(header||doc.body,NodeFilter.SHOW_TEXT);
+  let favorite, like;
+  for(let node, count=0;count<1500&&(node=text.nextNode());count++){
+    const label=node.nodeValue.trim();
+    if(!['点赞','取消点赞','收藏','取消收藏'].includes(label))continue;
+    const target=node.parentElement.closest('button,a,[role=button],li')||node.parentElement;
+    const box=target.getBoundingClientRect();
+    if(box.top>=90||box.bottom<=0||!box.width)continue;
+    if(label.endsWith('点赞')){like=target;break;}
+    favorite??=target;
+  }
+  const anchor=like||favorite;
+  if(anchor){anchor.after(entry);return true;}
+  if(header){header.append(entry);return true;}
+  if(!entry.isConnected)doc.body.append(entry);
+  return false;
+}
+
+function slideBookmark(page) {
+  const url=new URL(page.slide.url);
+  return {index:page.index,path:url.origin+url.pathname,time:Number.isFinite(page.slide.time)?page.slide.time:null};
+}
+
+function bookmarkIndex(pages, bookmark) {
+  const matches=pages.filter(page=>{
+    const slide=slideBookmark(page);
+    return slide.path===bookmark.path&&(bookmark.time===null||slide.time===bookmark.time);
+  });
+  if(matches.length)return (matches.find(page=>page.index===bookmark.index)||matches[0]).index;
+  if(!pages[bookmark.index])return -1;
+  return pages.find(page=>bookmark.time!==null&&page.slide.time===bookmark.time)?.index??bookmark.index;
+}
+
+function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClose, getValue, setValue,
+  openQuestion, closeAssistant, translateCaption, launcher}){
   const doc=shadow.ownerDocument;
   const pane=doc.createElement('section');
   pane.id='storm-reader';
@@ -207,42 +260,46 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
   pane.innerHTML=`
     <div class="storm-backdrop" data-storm="backdrop"></div>
     <header class="storm-head">
-      <div><h2 id="storm-heading">暴风吸入</h2><p data-storm="course"></p></div>
+      <div class="storm-heading"><h2 id="storm-heading">暴风吸入</h2><p data-storm="course" hidden></p>
+        <details class="storm-sync" data-storm="sync" hidden>
+          <summary><span data-storm="sync-chip" role="status">课程校准</span></summary>
+          <div class="storm-sync-panel">
+            <strong data-storm="sync-status"></strong>
+            <p>每 20 分钟选一个有字幕的位置，取约 12 秒音频校正字幕时间。</p>
+            <p data-storm="page-match"></p>
+            <ul data-storm="sync-results" aria-label="字幕匹配片段"></ul>
+            <button type="button" data-storm="sync-action">重试未匹配片段</button>
+            <button type="button" data-storm="sync-playback" hidden>返回回放并校准当前进度</button>
+          </div>
+        </details>
+      </div>
       <div class="storm-actions">
-        <button type="button" data-storm="conversation" aria-controls="ai-learning">AI 对话</button>
-        <button type="button" data-storm="translation-settings">翻译设置</button>
         <button type="button" class="storm-primary" data-storm="batch">批量 AI 整理</button>
         <button type="button" data-storm="close">返回普通回放</button>
       </div>
     </header>
-    <div class="storm-grid">
+    <div class="storm-grid" data-storm="grid">
       <nav aria-label="课件页码" class="storm-index" data-storm="index"></nav>
       <aside aria-label="可见页缩略图" class="storm-previews" data-storm="previews" hidden></aside>
       <section class="storm-visual" aria-label="PPT 原图">
-        <figure class="storm-ppt" data-storm="ppt"><img data-storm="image" alt=""><figcaption data-storm="image-empty"></figcaption></figure>
-        <div class="storm-video" data-storm="video" hidden></div>
+        <figure class="storm-ppt" data-storm="ppt"><img data-storm="image" alt="" draggable="false"><figcaption data-storm="image-empty"></figcaption></figure>
         <div class="storm-pager">
           <button type="button" data-storm="previous">上一页</button><span data-storm="page"></span><button type="button" data-storm="next">下一页</button>
-          <button type="button" data-storm="video-close" hidden>收起视频</button>
           <button type="button" data-storm="sources">重读资料</button>
-          <button type="button" data-storm="replay">回看本页视频</button>
-          <span data-storm="replay-status" role="status"></span>
+          <a class="storm-replay-link" data-storm="replay" target="_blank" rel="noopener">观看老师的视频（新标签页）</a>
+          <div data-storm="ppt-controls"></div>
         </div>
+        <div class="storm-splitter" data-storm="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整讲稿栏宽度" aria-controls="storm-notes"></div>
       </section>
-      <section class="storm-text">
-        <div role="group" aria-label="讲稿版本" class="storm-tabs">
-          <button type="button" data-storm="raw" aria-pressed="true">原字幕</button>
-          <button type="button" data-storm="ai" aria-pressed="false">AI 整理稿</button>
-          <span data-storm="versions"></span>
-          <select data-storm="prompt" aria-label="选择本页整理提示词" hidden></select>
+      <section id="storm-notes" class="storm-text">
+        <div class="storm-tabs">
+          <div class="storm-modes" role="group" aria-label="字幕与讲稿">
+            <button type="button" data-storm="raw" aria-pressed="true">原字幕</button>
+            <button type="button" data-storm="ai" aria-pressed="false">AI 整理稿</button>
+          </div>
+          <select data-storm="prompt" aria-label="讲稿版本" hidden></select>
           <button type="button" class="storm-ask" data-storm="ask" aria-expanded="false" aria-controls="ai-learning" title="结合本页 PPT 图片和原字幕提问">问此页</button>
         </div>
-        <details class="storm-sync" data-storm="sync" hidden>
-          <summary><span data-storm="sync-status" role="status"></span></summary>
-          <p>每约 20 分钟取一段有字幕的课程音频送语音识别，按各段的时间差调整字幕。</p>
-          <ul data-storm="sync-results" aria-label="字幕匹配片段"></ul>
-          <button type="button" data-storm="sync-action">重试未匹配片段</button>
-        </details>
         <p class="storm-status" role="status" data-storm="status"></p>
         <div class="storm-content" data-storm="content"></div>
       </section>
@@ -250,35 +307,37 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
     <dialog class="storm-batch" data-storm="batch-dialog" aria-labelledby="storm-batch-title">
       <h3 id="storm-batch-title">批量 AI 整理</h3>
       <label>提示词 <select data-storm="batch-prompt"></select></label>
-      <label>每次发送 <select data-storm="batch-size" aria-label="每次发送页数">
-        <option value="1">1 页（默认）</option><option value="2">最多 2 页</option>
-        <option value="3">最多 3 页</option><option value="4">最多 4 页</option><option value="5">最多 5 页</option>
-      </select></label>
-      <p>短字幕可合并发送。内容过长时自动拆分，额度按成功生成的新稿计。</p>
+      <p>系统按字幕长度自动分组。额度按成功生成的新稿计。</p>
+      <p data-storm="batch-activity" hidden>收起窗口或返回普通回放后会继续整理。切换课程或关闭标签页会停止发送剩余页。</p>
       <p role="status" data-storm="batch-status"></p>
       <div class="storm-actions">
         <button type="button" class="storm-primary" data-storm="batch-start">开始批量整理</button>
         <button type="button" data-storm="batch-stop" hidden>停止剩余页</button>
-        <button type="button" data-storm="batch-close">关闭</button>
+      <button type="button" data-storm="batch-close">关闭</button>
       </div>
     </dialog>`;
   const style=doc.createElement('style');
   style.textContent=`
+    :host([data-storm-reading]){--storm-side:max(clamp(12px,2.5vw,44px),calc((100vw - 1600px) / 2));--storm-rail:76px;--storm-gap:14px;--storm-notes-size:var(--storm-notes-width,clamp(290px,27.2222vw,420px))}
     #storm-reader{position:fixed;inset:0;z-index:200;display:grid;grid-template-rows:auto minmax(0,1fr);font:15px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;color:#203248;pointer-events:none}
     #storm-reader *{box-sizing:border-box}
     #storm-reader .storm-backdrop{position:absolute;inset:0;background:#edf2fa;pointer-events:auto}
-    #storm-reader .storm-head,#storm-reader .storm-grid{position:relative}
-    #storm-reader .storm-head{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:14px 24px;background:#fff;border-bottom:1px solid #d8e2ef;pointer-events:auto}
+    #storm-reader .storm-head,#storm-reader .storm-grid{position:relative;width:calc(100% - 2 * var(--storm-side));margin-inline:auto}
+    #storm-reader .storm-head{display:flex;gap:8px;align-items:center;justify-content:space-between;min-height:42px;padding:5px 10px;background:#fff;border:1px solid #d8e2ef;border-top:0;border-radius:0 0 10px 10px;pointer-events:auto}
     #storm-reader h2,#storm-reader h3,#storm-reader p,#storm-reader figure{margin:0}
-    #storm-reader h2{font-size:24px;letter-spacing:0}
-    #storm-reader .storm-head p{font-size:13px;color:#435873}
-    #storm-reader .storm-grid{display:grid;grid-template-columns:84px minmax(0,1.15fr) minmax(290px,1fr);gap:18px;padding:18px;min-height:0}
+    #storm-reader .storm-heading{display:flex;align-items:center;gap:9px;min-width:0}
+    #storm-reader .storm-heading h2{flex:none;font-size:17px;line-height:1.2;white-space:nowrap}
+    #storm-reader .storm-heading>p{min-width:0;padding-inline-start:9px;border-inline-start:1px solid #d8e2ef;font-size:12px;line-height:1.25;color:#435873;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    #storm-reader .storm-grid{display:grid;grid-template-columns:var(--storm-rail) minmax(0,1fr) var(--storm-notes-size);gap:var(--storm-gap);padding:12px 0 16px;min-height:0}
     #storm-reader .storm-index,#storm-reader .storm-text,#storm-reader .storm-pager,#storm-reader .storm-ppt{background:#fff;border:1px solid #d8e2ef;border-radius:12px;pointer-events:auto}
     #storm-reader button{padding:6px 10px;border-radius:7px;border:1px solid #d1dced;background:#fff;color:#23436e}
     #storm-reader button:hover{background:#ecf2ff}
     #storm-reader button[aria-pressed=true],#storm-reader button[aria-current=page],#storm-reader .storm-primary{color:#fff;background:#2352a9;border-color:#2352a9}
-    #storm-reader .storm-actions,#storm-reader .storm-pager,#storm-reader .storm-tabs{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+    #storm-reader .storm-actions,#storm-reader .storm-pager{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+    #storm-reader .storm-head .storm-actions{flex:none;flex-wrap:nowrap;gap:6px}
+    #storm-reader .storm-head button{padding:4px 8px;font-size:12px;line-height:1.5;white-space:nowrap}
     #storm-reader .storm-index{display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:8px;overflow:auto}
+    #storm-reader .storm-index[data-center-edges]::before,#storm-reader .storm-index[data-center-edges]::after{content:"";flex:0 0 var(--storm-index-edge-space)}
     #storm-reader .storm-index button{position:relative;flex-shrink:0}
     #storm-reader .storm-index button[aria-current=page]{font-weight:700;box-shadow:inset 3px 0 #a6ceff}
     #storm-reader .storm-index button::after{position:absolute;top:0;right:3px;font-size:11px;font-weight:700}
@@ -292,19 +351,30 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
     #storm-reader .storm-previews{position:fixed;z-index:3;display:grid;grid-template-columns:repeat(auto-fit,minmax(106px,1fr));gap:8px;width:min(540px,calc(100vw - 24px));max-height:70vh;overflow:auto;padding:10px;background:#fff;border:1px solid #bccde6;border-radius:12px;box-shadow:0 12px 38px #142b4a40;pointer-events:auto}
     #storm-reader .storm-previews button{display:grid;justify-items:start;gap:4px;min-width:0}
     #storm-reader .storm-previews img{width:100%;aspect-ratio:16/9;object-fit:contain;background:#edf2fa}
-    #storm-reader .storm-tabs [data-storm=versions]{display:contents}
-    #storm-reader .storm-ask{margin-inline-start:auto;font-weight:650}
+    #storm-reader .storm-tabs{display:grid;grid-template-columns:max-content minmax(0,1fr) max-content;grid-template-areas:"modes version ask";align-items:center;gap:8px}
+    #storm-reader .storm-modes{grid-area:modes;display:flex;gap:2px;padding:2px;background:#f3f6fc;border:1px solid #dbe5f4;border-radius:9px}
+    #storm-reader .storm-modes button{border:0;background:transparent;box-shadow:none;white-space:nowrap}
+    #storm-reader .storm-modes button[aria-pressed=true]{background:#2352a9;color:#fff}
+    #storm-reader .storm-tabs select{grid-area:version;width:100%;height:34px;padding:4px 8px;border:1px solid #d1dced;border-radius:8px;background:#fff;color:#23436e;font:inherit;font-size:13px;text-overflow:ellipsis}
+    #storm-reader .storm-ask{grid-area:ask;font-weight:650;white-space:nowrap}
     #storm-reader .storm-ask[aria-expanded=true]{background:#edf3ff;border-color:#9eb7e3;color:#23436e}
+    @container (max-width:440px){
+      #storm-reader .storm-tabs{grid-template-columns:minmax(0,1fr) max-content;grid-template-areas:"modes ask";gap:6px}
+      #storm-reader .storm-tabs:has(select:not([hidden])){grid-template-areas:"modes ask" "version version"}
+      #storm-reader .storm-modes{justify-self:start}
+    }
+    #storm-reader:has(.zy-assistant-launcher) .storm-content{padding-bottom:48px}
+    :host([data-storm-reading]) #ai-resume,:host([data-ai-workspace]) #storm-reader .zy-assistant-launcher{display:none!important}
     :host([data-storm-reading]) :is(#ai-learning,#ai-questions){z-index:210}
     :host([data-storm-reading]) #ai-learning{width:420px;max-width:calc(100vw - 28px);height:min(640px,calc(100dvh - 100px));top:auto;right:14px;bottom:14px}
     :host([data-storm-reading]) #ai-learning .ai-head{cursor:grab;touch-action:none}
     :host([data-storm-reading]) #ai-learning .ai-head:active{cursor:grabbing}
     :host([data-storm-reading]) #ai-learning[data-page-question] :is(#ai-add-slide,#ai-context-badge){display:none!important}
     :host([data-storm-reading]) #ai-learning[data-page-question] #ai-log:empty::before{content:none}
-    :host([data-storm-reading]) #ai-learning[data-page-question] #ai-log:empty::after{content:'输入问题，或点击上方的「讲解本页 PPT」。'}
+    :host([data-storm-reading]) #ai-learning[data-page-question] #ai-log:empty::after{content:'输入问题，或使用上方的讲解按钮。'}
     :host([data-storm-reading]) :is(#settings-dialog,#ai-image-viewer,#ai-crop,#ai-capture-session){z-index:230}
     @media(min-width:950px){
-      :host([data-storm-reading]) #ai-learning{right:calc(36px + (100vw - 156px) / 2.15);bottom:84px;height:min(640px,calc(100dvh - 166px))}
+      :host([data-storm-reading]) #ai-learning{right:calc(var(--storm-side) + var(--storm-gap) + var(--storm-notes-size));bottom:84px;height:min(640px,calc(100dvh - 166px))}
     }
     @media(max-width:820px){
       :host([data-storm-reading]) #ai-learning{height:min(530px,65dvh)}
@@ -314,22 +384,37 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
     #storm-reader .storm-batch::backdrop{background:#142b4a40}
     #storm-reader .storm-batch p{margin:12px 0}
     #storm-reader .storm-visual,#storm-reader .storm-text{display:flex;flex-direction:column;gap:10px;min-height:0;min-width:0}
-    #storm-reader .storm-ppt{flex:1;min-height:0;padding:12px;display:grid;place-items:center;text-align:center;overflow:auto}
-    #storm-reader .storm-ppt img{display:block;max-height:100%;max-width:100%;width:100%;height:100%;min-height:0;object-fit:contain}
+    #storm-reader .storm-visual{position:relative}
+    #storm-reader .storm-ppt{flex:1;min-height:0;padding:12px;display:grid;place-items:center;text-align:center;overflow:hidden}
+    #storm-reader .storm-ppt img{display:block;max-height:100%;max-width:100%;width:100%;height:100%;min-height:0;object-fit:contain;user-select:none}
+    #storm-reader .storm-ppt[data-ppt-zoomed]{cursor:grab}
+    #storm-reader .storm-ppt[data-ppt-panning]{cursor:grabbing}
     #storm-reader .storm-ppt figcaption{color:#435873}
-    #storm-reader .storm-video{height:clamp(100px,30vh,280px);flex-shrink:0;pointer-events:none;outline:1px solid #a8b7cc}
     #storm-reader .storm-pager{padding:8px;justify-content:center}
-    #storm-reader [data-storm=replay-status]{font-size:12px;color:#405674}
-    #storm-reader .storm-text{padding:14px;overflow:hidden}
+    #storm-reader [data-storm=ppt-controls]{justify-content:center}
+    #storm-reader .storm-splitter{position:absolute;inset-block:0;right:calc(-1 * var(--storm-gap));width:var(--storm-gap);cursor:col-resize;touch-action:none;pointer-events:auto;display:grid;place-items:center}
+    #storm-reader .storm-splitter::after{content:'';width:4px;height:36px;border-radius:4px;background:#9cb4d2}
+    #storm-reader .storm-splitter:is(:hover,:focus-visible,[data-dragging])::after{background:#2352a9}
+    #storm-reader .storm-replay-link{padding:6px 10px;border:1px solid #d1dced;border-radius:7px;color:#23436e;text-decoration:none}
+    #storm-reader .storm-replay-link:hover{background:#ecf2ff}
+    #storm-reader .storm-text{padding:14px;overflow:hidden;container-type:inline-size}
     #storm-reader .storm-content{flex:1;min-height:0;overflow:auto;padding-right:4px;overflow-wrap:anywhere}
     #storm-reader .storm-content p{font:inherit;color:inherit;white-space:pre-wrap}
-    #storm-reader .storm-sync{font-size:13px;line-height:1.45;border:1px solid #d8e2ef;border-radius:8px;padding:7px 10px;color:#344e6d}
-    #storm-reader .storm-sync summary{cursor:pointer;font-weight:600}
+    #storm-reader .storm-head{z-index:4}
+    #storm-reader .storm-sync{position:relative;flex:none;margin:0;font-size:12px;line-height:1.45;border:1px solid #d8e2ef;border-radius:20px;padding:2px 8px;color:#344e6d}
+    #storm-reader .storm-sync>summary{margin:0;padding:0;min-height:0;line-height:18px;white-space:nowrap}
+    #storm-reader .storm-sync-panel{position:absolute;top:calc(100% + 5px);left:0;width:min(320px,calc(100vw - 36px));max-height:60vh;overflow:auto;padding:12px;background:white;border:1px solid #cbd8e9;border-radius:10px;box-shadow:0 6px 24px #20324826}
+    @media(max-width:820px){#storm-reader .storm-sync{position:static}#storm-reader .storm-sync-panel{left:4px;top:100%}}
+    @media(max-width:460px){#storm-reader .storm-heading{gap:3px}#storm-reader .storm-heading>p{padding-inline-start:2px}#storm-reader .storm-sync{padding-inline:4px}}
+    #storm-reader .storm-sync summary{cursor:pointer;font-weight:650}
+    #storm-reader .storm-sync[data-phase=running]{background:#edf4ff;border-color:#a9bfe4}
+    #storm-reader .storm-sync[data-phase=attention]{background:#fff8ed;border-color:#e8cf9e}
     #storm-reader .storm-sync p{margin-top:6px}
     #storm-reader .storm-sync ul{margin:5px 0;padding-left:20px;max-height:96px;overflow:auto}
     #storm-reader .storm-status{font-size:13px;color:#405674}
     #storm-reader .storm-line{display:grid;grid-template-columns:max-content 1fr;gap:8px;padding:8px 0;border-bottom:1px solid #edf2f8;align-items:start}
-    #storm-reader .storm-line button,#storm-reader .storm-reference{font-size:12px;font-variant-numeric:tabular-nums}
+    #storm-reader .storm-line button,#storm-reader .storm-caption-time,#storm-reader .storm-reference{font-size:12px;font-variant-numeric:tabular-nums}
+    #storm-reader .storm-caption-time{padding-top:3px;color:#405674}
     #storm-reader .storm-line:has(.storm-translate){grid-template-columns:max-content minmax(0,1fr) max-content}
     #storm-reader .storm-line .storm-translate{padding:3px 6px;border-color:transparent;color:#405674;white-space:nowrap}
     #storm-reader .storm-line .storm-translation{margin-top:4px;color:#405674;font-size:13px}
@@ -338,28 +423,50 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
     #storm-reader .storm-summary-line{display:flex;align-items:baseline;gap:10px}
     #storm-reader .storm-summary h3{flex:none;font-size:12px;font-weight:600;color:#405674}
     #storm-reader .storm-summary .storm-topic{font-size:16px;font-weight:700;line-height:1.45}
-    #storm-reader .storm-summary details,#storm-reader .storm-note details{margin-top:7px;font-size:13px;color:#405674}
+    #storm-reader .storm-summary details{margin-top:7px;font-size:13px;color:#405674}
     #storm-reader .storm-summary details p{margin-top:4px}
     #storm-reader .storm-content summary{cursor:pointer}
-    #storm-reader .storm-note{padding:11px 0;border-bottom:1px solid #edf2f8}
-    #storm-reader .storm-note-copy{line-height:1.7}
-    #storm-reader .storm-note-copy > * + *{margin-top:6px}
-    #storm-reader .storm-note-copy :is(ul,ol){margin-bottom:0;padding-inline-start:1.4em}
-    #storm-reader .storm-note-copy li + li{margin-top:3px}
+    #storm-reader .storm-note{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;column-gap:8px;padding:11px 0;border-bottom:1px solid #edf2f8}
+    #storm-reader .storm-note-copy{grid-column:1;min-width:0;line-height:1.7;user-select:text}
+    #storm-reader .storm-note-actions{grid-column:2;display:flex;gap:2px}
+    #storm-reader .storm-note-actions button{display:grid;place-items:center;width:30px;height:30px;padding:0;border-color:transparent;background:transparent;color:#526c91;font-size:17px;line-height:1}
+    #storm-reader .storm-note-actions button:hover,#storm-reader .storm-note-actions button[aria-expanded=true]{background:#edf3ff;border-color:#c8d7f0;color:#23436e}
+    #storm-reader .storm-note-actions button:focus-visible{outline:2px solid #466cb2;outline-offset:1px}
+    #storm-reader .storm-refs{grid-column:1/-1;margin-top:9px;padding:1px 10px;border-inline-start:2px solid #a9c0e4;border-radius:0 7px 7px 0;background:#f4f7fc;color:#405674;font-size:13px}
+    #storm-reader .storm-refs .storm-line{gap:7px;padding:5px 0;border-bottom-color:#e3ebf7}
+    #storm-reader .storm-refs .storm-line:last-child{border-bottom:0}
+    #storm-reader .storm-note-copy > *{margin-block:0}
+    #storm-reader .storm-note-copy > * + *{margin-block-start:9px}
+    #storm-reader .storm-note-copy :is(h2,h3,h4){font-size:1em;font-weight:750;color:#193664}
+    #storm-reader .storm-note-copy :is(ul,ol){padding-inline-start:1.5em}
+    #storm-reader .storm-note-copy ul{list-style:disc}
+    #storm-reader .storm-note-copy ol{list-style:decimal}
+    #storm-reader .storm-note-copy li{margin:0}
+    #storm-reader .storm-note-copy li + li{margin-top:5px}
+    #storm-reader .storm-note-copy li::marker{color:#345d97}
     #storm-reader .storm-note-copy strong{color:#193664;font-weight:700}
     #storm-reader .storm-note-copy .ai-math-block{overflow-x:auto}
-    #storm-reader .storm-note summary::after{content:none}
     #storm-reader .storm-content > button{margin-top:12px}
     #storm-reader .storm-boundary{color:#81501a;font-size:12px;display:block}
     @media(max-width:820px){
-      #storm-reader .storm-head{padding:8px 12px}
-      #storm-reader .storm-grid{grid-template-columns:1fr;grid-template-rows:auto minmax(100px,1fr) minmax(120px,1fr);gap:8px;padding:8px}
+      :host([data-storm-reading]){--storm-side:8px}
+      #storm-reader .storm-head{padding-inline:8px}
+      #storm-reader .storm-grid{grid-template-columns:1fr;grid-template-rows:auto minmax(100px,1fr) minmax(120px,1fr);gap:8px;padding:8px 0}
       #storm-reader .storm-index{flex-direction:row}
+      #storm-reader .storm-splitter{display:none}
       #storm-reader .storm-video{height:clamp(95px,23vh,180px)}
     }`;
   shadow.append(style,pane);
+  if(launcher){
+    const controls=doc.createElement('nav');
+    controls.id='storm-launcher';
+    controls.setAttribute('aria-label','学习助手');
+    pane.append(controls);
+    root.ZYWebAssistant.configureLauncher(controls,launcher);
+  }
   const $=name=>pane.querySelector('[data-storm="'+name+'"]');
   const indexRail=$('index');
+  const pptView=root.ZYPptViewport.mount({viewport:$('ppt'),image:$('image'),controls:$('ppt-controls'),getValue,setValue});
   const el=(tag,text,className)=>{
     const node=doc.createElement(tag);
     if(text)node.textContent=text;
@@ -370,28 +477,111 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
     const seconds=Math.max(0,Math.floor(time));
     return [Math.floor(seconds/60),seconds%60].map(part=>String(part).padStart(2,'0')).join(':');
   };
-  let opened=false, course='', selected=0, mode='raw', data=null, source=null, viewKey='', video=null;
-  let placed=null, savedStyle=null, savedControls=false, lastImage='', pendingOpen=false;
+  let opened=false, course='', selected=0, mode='raw', noteMode='standard', data=null, source=null, viewKey='', viewPage='', video=null;
+  let lastImage='', pendingOpen=false, pendingBookmark=null, savedBookmark='';
   let generation=0, timer=0, stoppedAt=0, account='', nativePlaying=false;
-  let activeFocus=null, replayTime=null, playerMissingUntil=0;
-  let seekTimer=0, seekEpoch=0, railKey='', previewTimer=0, wheelAt=-Infinity, nextVersionCheck=0;
+  let activeFocus=null, headerAttached=false, nextHeaderCheck=0, routeKey='';
+  let railKey='', previewTimer=0, nextVersionCheck=0;
+  let wheelAt=-Infinity, wheelDistance=0, wheelFrame=0;
+  const win=doc.defaultView;
+  const notesWidthKey='storm-reading-notes-width-v1',minNotesWidth=290;
+  const grid=$('grid'),splitter=$('splitter'),notes=shadow.getElementById('storm-notes');
+  let desiredNotesWidth=getValue?.(notesWidthKey,null),splitDrag=null;
+  const maxNotesWidth=()=>{
+    const gap=parseFloat(win.getComputedStyle(grid).columnGap)||0;
+    const spaceForNotes=grid.clientWidth-indexRail.offsetWidth-2*gap-380;
+    return Math.max(minNotesWidth,Math.min(Math.round(grid.clientWidth*.55),spaceForNotes));
+  };
+  function applyNotesWidth(width=desiredNotesWidth){
+    if(!grid.clientWidth||win.innerWidth<=820)return;
+    const max=maxNotesWidth();
+    const defaultWidth=Math.min(420,Math.max(minNotesWidth,Math.round(win.innerWidth*392/1440)));
+    const next=Math.round(Math.max(minNotesWidth,Math.min(max,Number.isFinite(width)?width:defaultWidth)));
+    shadow.host.style.setProperty('--storm-notes-width',next+'px');
+    splitter.setAttribute('aria-valuemin',minNotesWidth);
+    splitter.setAttribute('aria-valuemax',max);
+    splitter.setAttribute('aria-valuenow',next);
+    splitter.setAttribute('aria-valuetext',next+' 像素');
+  }
+  function saveNotesWidth(){
+    desiredNotesWidth=Number(splitter.getAttribute('aria-valuenow'));
+    setValue?.(notesWidthKey,desiredNotesWidth);
+  }
+  splitter.addEventListener('pointerdown',event=>{
+    if(event.button!==0)return;
+    event.preventDefault();
+    splitDrag={id:event.pointerId,x:event.clientX,width:notes.offsetWidth};
+    splitter.focus({preventScroll:true});
+    splitter.setPointerCapture(event.pointerId);
+    splitter.setAttribute('data-dragging','');
+  });
+  splitter.addEventListener('pointermove',event=>{
+    if(splitDrag?.id===event.pointerId)applyNotesWidth(splitDrag.width+splitDrag.x-event.clientX);
+  });
+  for(const event of ['pointerup','pointercancel','lostpointercapture']){
+    splitter.addEventListener(event,e=>{
+      if(splitDrag?.id!==e.pointerId)return;
+      splitDrag=null;
+      splitter.removeAttribute('data-dragging');
+      saveNotesWidth();
+    });
+  }
+  splitter.addEventListener('keydown',event=>{
+    const width=Number(splitter.getAttribute('aria-valuenow'));
+    const values={ArrowLeft:width+24,ArrowRight:width-24,Home:minNotesWidth,End:maxNotesWidth()};
+    if(!Object.hasOwn(values,event.key))return;
+    event.preventDefault();
+    applyNotesWidth(values[event.key]);
+    saveNotesWidth();
+  });
+  new win.ResizeObserver(()=>applyNotesWidth()).observe(grid);
+  const modeKey='zy-storm-reader-mode-v1';
+  const positionKey=lesson=>'storm-reading-position-v1:'+(lesson.startsWith('[null,null,')?routeKey:lesson);
+  const scopeKey=snapshot=>win.location.origin+win.location.pathname+
+    (snapshot.course.startsWith('[null,null,')?win.location.search+win.location.hash:':'+snapshot.course);
+  const savedMode=()=>{try{return win.sessionStorage.getItem(modeKey);}catch{return null;}};
+  function setReadingMode(value){
+    try{
+      if(value)win.sessionStorage.setItem(modeKey,routeKey);
+      else if(savedMode()===routeKey)win.sessionStorage.removeItem(modeKey);
+    }catch{}
+  }
+  function savePosition(){
+    const page=pageNow();
+    if(!page||pendingBookmark)return;
+    const bookmark=slideBookmark(page), key=JSON.stringify(bookmark);
+    if(savedBookmark===key)return;
+    savedBookmark=key;
+    setValue?.(positionKey(course),bookmark);
+  }
   let styles=[standardStyle], catalogRequest=null, catalogLoaded=false, versionRequest=null, versionKey='', batch=null, batchMessage='';
-  const captionRequests=new Set();
-  const sizeSetting='storm-batch-page-limit-v1';
-  const savedSize=Number(getValue?.(sizeSetting,1));
-  let batchSize=Number.isInteger(savedSize)&&savedSize>=1&&savedSize<=5?savedSize:1, groupedSupported=false;
+  const batchDialog=$('batch-dialog');
+  let batchSetup=null, batchPlan=null, batchNotice='';
+  const captionRequests=new Map();
+  const styleSetting='storm-reading-note-style-v1';
+  let groupedSupported=false;
   const versions=new Map();
   const pageHashes=new Map();
+  const noteCache=new Map(), pendingStatuses=new Map();
+  let prefetchTimer=0, prefetching=null, prefetchAgain=false;
   const syncAction=$('sync-action');
+  const syncPlayback=$('sync-playback');
   let syncRun=null, syncScope=null, syncPaused=false, syncOverride=false;
   let plannedCues=null, plannedDuration=0, plannedTargets=new Map();
   const syncResults=new Map();
   $('sync').hidden=!sync;
 
-  function syncStatus(text){
+  function syncStatus(text,phase='',label='课程校准'){
+    if($('sync').dataset.phase!==phase)$('sync').dataset.phase=phase;
     const status=$('sync-status');
     if(status.textContent!==text)status.textContent=text;
+    const chip=$('sync-chip');
+    if(chip.textContent!==label)chip.textContent=label;
+    if(chip.parentElement.title!==text)chip.parentElement.title=text;
   }
+  doc.addEventListener('pointerdown',event=>{
+    if($('sync').open&&!event.composedPath().includes($('sync')))$('sync').open=false;
+  });
   function setSyncAction(label,hidden=false){
     if(syncAction.textContent!==label)syncAction.textContent=label;
     if(syncAction.hidden!==hidden)syncAction.hidden=hidden;
@@ -402,6 +592,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
   }
   function resetSync(){
     syncRun?.abort();
+    syncPlayback.hidden=true;
     syncRun=null;syncScope=null;syncPaused=false;syncOverride=false;plannedCues=null;
     syncResults.clear();renderSync();
   }
@@ -413,15 +604,21 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
       resetSync();syncScope={course,video,credential};
     }
     if(syncRun||syncPaused)return;
-    if(!syncOverride&&!sync.enabled()){syncStatus('字幕同步 · 自动校准已关闭');setSyncAction('本次自动匹配');return;}
-    if(!credential){syncStatus('字幕同步 · 登录后自动匹配');setSyncAction('重试未匹配片段',true);return;}
+    if(!syncOverride&&!sync.enabled()){syncPlayback.hidden=true;syncStatus('字幕同步 · 自动校准已关闭','','校准已关闭');setSyncAction('本次自动匹配');return;}
+    if(!credential){syncPlayback.hidden=true;syncStatus('字幕同步 · 登录后自动匹配','','登录后校准');setSyncAction('重试未匹配片段',true);return;}
+    if(!cues.length||!video?.duration){syncPlayback.hidden=true;syncStatus('字幕同步 · 等待回放和带时间的字幕','','等待课程资料');setSyncAction('',true);return;}
     const media=sync.media(video);
-    if(!cues.length||!video?.duration){syncStatus('字幕同步 · 等待回放和带时间的字幕');return;}
-    if(!media){syncStatus('字幕同步 · 当前回放音轨暂不可独立读取');return;}
+    if(!media){
+      syncStatus('字幕同步 · 无法单独打开回放音轨，已按现有时间分配字幕','attention','音轨待检查');
+      setSyncAction('重试未匹配片段',true);
+      syncPlayback.hidden=!sync.alignPlayback;
+      return;
+    }
+    syncPlayback.hidden=true;
     if(plannedCues!==cues||plannedDuration!==media.duration){
       plannedCues=cues;plannedDuration=media.duration;plannedTargets=syncTargets(cues,media.duration);
     }
-    if(!plannedTargets.size){syncStatus('字幕同步 · 暂无可取样的字幕片段');return;}
+    if(!plannedTargets.size){syncStatus('字幕同步 · 暂无可取样的字幕片段','','暂无可校准片段');setSyncAction('',true);return;}
     const pending=[];
     for(const [slot,time] of plannedTargets){
       if(syncResults.has(slot))continue;
@@ -436,20 +633,23 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
     syncRun=controller;
     const signal=controller.signal;
     setSyncAction('停止匹配');
-    syncStatus('字幕同步 · 正在确认语音服务');
+    const slots=[...plannedTargets.keys()].sort((a,b)=>a-b);
+    syncStatus('正在校正字幕与回放的时间，共 '+slots.length+' 段。正在确认语音服务。','running','准备校准 · '+slots.length+' 段');
     void (async()=>{
       try{
         const allowed=await sync.prepare();
         signal.throwIfAborted();
-        if(!allowed){syncPaused=true;syncStatus('字幕同步 · 当前账号无法使用语音校准');return;}
+        if(!allowed){syncPaused=true;syncStatus('字幕同步 · 当前账号无法使用语音校准','attention');return;}
         for(const row of pending){
           try{
             const report=stage=>{
               row.status=stage;
-              syncStatus('字幕同步 · '+captionTime(row.time)+' '+stage);
+              if(signal.aborted)return;
+              const position=(slots.indexOf(Math.floor(row.time/syncInterval))+1)+'/'+slots.length;
+              syncStatus('课程校准 · 第 '+position+' 段 · '+captionTime(row.time)+' '+stage,'running',stage.replace(/^正在/,'')+' '+position);
               renderSync();
             };
-            report('正在读取音轨');
+            report('正在取音');
             const offset=await sync.sample(media,row.time,signal,report);
             signal.throwIfAborted();
             row.matched=offset!==null;
@@ -459,7 +659,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
             row.status=error.name==='TimeoutError'?'取样超时':error.message||'匹配失败';
             if(!sync.permitted()){
               syncPaused=true;
-              syncStatus('字幕同步 · 语音服务权限已失效');
+              syncStatus('字幕同步 · 语音服务权限已失效','attention');
               return;
             }
           }
@@ -467,7 +667,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
         }
         showSyncSummary();
       }catch(error){
-        if(!signal.aborted){syncPaused=true;syncStatus('字幕同步 · '+(error.message||'语音服务连接失败'));}
+        if(!signal.aborted){syncPaused=true;syncStatus('字幕同步 · '+(error.message||'语音服务连接失败'),'attention');}
       }finally{
         if(syncRun===controller){
           syncRun=null;
@@ -480,14 +680,16 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
   function formatOffset(offset){return (offset>=0?'+':'')+Number(offset.toFixed(2))+' 秒';}
   function showSyncSummary(){
     const count=[...syncResults.values()].filter(row=>row.matched).length;
-    syncStatus('字幕同步 · 已应用 '+count+' / '+syncResults.size+' 段');
+    syncPlayback.hidden=count===syncResults.size||!sync.alignPlayback;
+    const total=syncResults.size, missed=total-count;
+    syncStatus('课程校准 · 已校准 '+count+' 段'+(missed?'，'+missed+' 段待重试':''),missed?'attention':'','已校准 '+count+'/'+total);
     setSyncAction('重试未匹配片段',count===syncResults.size);
   }
   syncAction.onclick=()=>{
     if(syncRun){
       syncRun.abort();syncRun=null;syncPaused=true;
       for(const row of syncResults.values())if(!row.matched)row.status='已停止';
-      syncStatus('字幕同步 · 已停止，保留已应用偏移');
+      syncStatus('字幕同步 · 已停止，保留已应用偏移','','校准已停止');
       setSyncAction('重试未匹配片段');
       renderSync();
     }else{
@@ -496,120 +698,43 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
       updateSync(read());
     }
   };
-  function stopSeek(){clearInterval(seekTimer);++seekEpoch;}
-  function restoreVideo(){
-    stopSeek();
-    if(!placed)return;
-    for(const [key,value,priority] of savedStyle){
-      if(value)placed.style.setProperty(key,value,priority);
-      else placed.style.removeProperty(key);
-    }
-    placed.controls=savedControls;
-    placed=null; savedStyle=null;
-    $('backdrop').style.clipPath='';
-    $('video').hidden=true;
-    $('video-close').hidden=true;
-  }
-  function hideVideo(){
-    replayTime=null;
-    playerMissingUntil=0;
-    if(placed && !placed.paused)placed.pause();
-    restoreVideo();
-    $('replay-status').textContent='';
-  }
-  function positionVideo(){
-    if(!placed?.isConnected)return;
-    const rect=$('video').getBoundingClientRect();
-    if(!rect.width||!rect.height)return;
-    const edges=[rect.left,rect.top,rect.right,rect.bottom].map(v=>Math.round(v)+'px');
-    const [l,t,r,b]=edges;
-    const cut='polygon(evenodd,0 0,100% 0,100% 100%,0 100%,0 0,'+l+' '+t+','+l+' '+b+','+r+' '+b+','+r+' '+t+','+l+' '+t+',0 0)';
-    const actual=placed.getBoundingClientRect();
-    if(Math.abs(actual.left-rect.left)>1||Math.abs(actual.top-rect.top)>1||Math.abs(actual.width-rect.width)>1||Math.abs(actual.height-rect.height)>1)
-      ZYClassroomMedia.placeVideo(placed,rect);
-    if($('backdrop').style.clipPath!==cut)$('backdrop').style.clipPath=cut;
-  }
-  function showVideo(time,current=read().video){
-    const hint=$('replay-status');
-    if(!current||!Number.isFinite(time)){hint.textContent='视频尚未就绪，请稍候重试。';return;}
-    replayTime=time;
-    playerMissingUntil=0;
-    if(placed!==current){
-      if(placed && !placed.paused)placed.pause();
-      restoreVideo();
-      prepareVideo();
-      savedStyle=ZYClassroomMedia.videoStyleKeys.map(key=>[key,current.style.getPropertyValue(key),current.style.getPropertyPriority(key)]);
-      savedControls=current.controls;
-      placed=current;
-      placed.controls=true;
-      $('video').hidden=false;
-      $('video-close').hidden=false;
-      positionVideo();
-    }
-    stopSeek();
-    const epoch=seekEpoch, deadline=Date.now()+12000;
-    let lastAttempt=0,reachedAt=0,playBlocked=false,attempts=0;
-    hint.textContent='正在定位 '+captionTime(time)+'…';
-    function follow(){
-      if(epoch!==seekEpoch)return;
-      if(!opened||placed!==current||!current.isConnected){stopSeek();return;}
-      const now=Date.now(), target=ZYClassroomMedia.seekTime(current,time);
-      if(now>deadline){
-        stopSeek();
-        current.pause();
-        hint.textContent='未定位到 '+captionTime(time)+'，请重试。';
-        return;
-      }
-      if(target===null||current.readyState<1)return;
-      const delta=current.currentTime-target;
-      const tolerance=reachedAt?Math.max(.45,(now-reachedAt)/1000*Math.max(1,current.playbackRate)+.45):.45;
-      if(!current.seeking&&delta>=-.45&&delta<=tolerance){
-        if(!reachedAt)reachedAt=now;
-        if(now-reachedAt>=650){
-          stopSeek();
-          hint.textContent=playBlocked?'已定位 '+captionTime(target)+'，点小窗播放。':'已定位 '+captionTime(target);
-        }
-        return;
-      }
-      reachedAt=0;
-      if(now-lastAttempt<360 || current.seeking&&now-lastAttempt<1300)return;
-      lastAttempt=now;
-      try{
-        const handled=attempts++<2 && !current.dispatchEvent(new CustomEvent('zy-storm-player-seek',{
-          bubbles:true,cancelable:true,detail:target,
-        }));
-        if(!handled)current.currentTime=target;
-      }catch{}
-    }
-    follow();
-    seekTimer=setInterval(follow,110);
-    try{
-      current.play()?.catch(()=>{if(epoch===seekEpoch)playBlocked=true;});
-    }catch{playBlocked=true;}
-  }
+  syncPlayback.onclick=()=>{
+    setReadingMode(false);
+    close(false,true);
+    sync.alignPlayback();
+  };
   function resetRequest(){
     ++generation;
     clearTimeout(timer);
     stoppedAt=0;
   }
-  function close(restore=true){
+  function close(restore=true,keepBatch=restore){
+    if(!keepBatch)stopBatch();
     if(!opened)return;
     const previous=video, wasPlaying=nativePlaying;
+    if(restore)setReadingMode(false);
     opened=false;
+    pptView.leave();
+    resetWheel();
+    $('sync').open=false;
     resetSync();
     pane.hidden=true;
     shadow.host.removeAttribute('data-storm-reading');
     closeAssistant?.();
     cancelTranslations();
+    clearTimeout(prefetchTimer);
     resetRequest();
-    stopBatch();
-    if($('batch-dialog').open)$('batch-dialog').close();
+    batchSetup=batchPlan=null;
+    if(batchDialog.open)batchDialog.close();
     $('previews').hidden=true;
-    hideVideo();
     video?.removeEventListener('play',quiet,true);
     video=null;
     if(restore)onClose?.(previous,wasPlaying);
-    if(restore)activeFocus?.focus();
+    if(restore){
+      entry.hidden=!read().eligible;
+      const target=activeFocus?.getClientRects().length?activeFocus:entry;
+      target.focus({preventScroll:true});
+    }
   }
   function show(){
     const snapshot=read();
@@ -618,9 +743,15 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
     opened=true;
     shadow.host.setAttribute('data-storm-reading','');
     versionKey='';
-    activeFocus=shadow.activeElement||entry;
+    activeFocus=shadow.activeElement||doc.activeElement;
+    if(activeFocus===doc.body)activeFocus=entry;
+    pendingBookmark=getValue?.(positionKey(snapshot.course),null);
+    savedBookmark='';
+    setReadingMode(true);
+    $('replay').href=win.location.href;
     nativePlaying=!!snapshot.video&&!snapshot.video.paused;
     pane.hidden=false;
+    applyNotesWidth();
     loadSources();
     update(true);
     $('close').focus();
@@ -633,20 +764,23 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
     return {url:page.slide.url,index:page.index,time:page.slide.time,title:source.title,
       imageElement:$('image'),viewportElement:$('ppt')};
   }
-  function showQuestion(){
+  function showQuestion(trigger,paragraph){
     const slide=currentSlide();
     if(!slide||!openQuestion)return;
-    const captions=pageNow().cues;
+    const captions=paragraph?.related.length?paragraph.related:pageNow().cues;
     const transcript=captions.map(line=>'['+captionTime(line.start)+'] '+line.text).join('\n');
     const context=['课程：'+slide.title,'本次提问的课件：PPT 第 '+(slide.index+1)+' 页',
-      transcript?'【本页老师原字幕】\n'+transcript.slice(0,6500)+(transcript.length>6500?'\n（本页字幕较长，此处为前段。）':''):'',
+      paragraph?.excerpt?'【优先回答的选中文字】\n'+paragraph.excerpt:'',
+      paragraph?'【提问所指的整理稿第 '+paragraph.number+' 段】\n'+paragraph.text.slice(0,4000):'',
+      transcript?'【'+(paragraph?.related.length?'本段对应':'本页老师')+'原字幕】\n'+transcript.slice(0,6500)+(transcript.length>6500?'\n（字幕较长，此处为前段。）':''):'',
     ].filter(Boolean).join('\n');
     const onClose=restoreFocus=>{
-      $('ask').setAttribute('aria-expanded','false');
-      if(opened&&restoreFocus&&!$('ask').disabled)$('ask').focus({preventScroll:true});
+      trigger.setAttribute('aria-expanded','false');
+      if(opened&&restoreFocus)(trigger.isConnected?trigger:$('ask')).focus({preventScroll:true});
     };
-    if(openQuestion({slide,context,hasCaptions:captions.length>0,onClose}))
-      $('ask').setAttribute('aria-expanded','true');
+    if(openQuestion({slide,context,hasCaptions:captions.length>0,paragraph:paragraph?.number,excerpt:paragraph?.excerpt,
+      prompt:styleFor(mode==='raw'?noteMode:mode)?.preset,onClose}))
+      trigger.setAttribute('aria-expanded','true');
   }
   function openNotes(nextMode){
     if(nextMode!==mode)changeMode(nextMode);
@@ -656,15 +790,126 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
   }
   function pageKey(input){return JSON.stringify([input.lesson,input.page,input.cues]);}
   function records(page){return page?versions.get(pageKey(pageInput(page))):undefined;}
+  function cacheNote(key,state){
+    noteCache.delete(key);
+    noteCache.set(key,state);
+    if(noteCache.size>noteCacheLimit)noteCache.delete(noteCache.keys().next().value);
+  }
+  function cachedNote(key){
+    const state=noteCache.get(key);
+    if(!state)return;
+    if(state.expires<Date.now()){
+      noteCache.delete(key);
+      return;
+    }
+    cacheNote(key,state);
+    return state;
+  }
   function remember(input,style,state){
-    if(!state?.state||state.state==='missing')return;
+    if(!state?.state)return;
     const key=pageKey(input), items=versions.get(key)||new Map();
     const previous=items.get(style.key);
     if(previous?.state==='complete'&&state.state!=='complete')return;
-    items.set(style.key,{style:style.key,label:style.label,...state});
+    if(state.state==='missing'){
+      cacheNote(JSON.stringify([key,style.key]),{...state,expires:Date.now()+30000});
+      return;
+    }
+    const {note,...record}=state;
+    if(record.state==='complete'&&record.id&&note)cacheNote(record.id,state);
+    items.set(style.key,{style:style.key,label:style.label,...record});
     versions.set(key,items);
   }
+  function currentNoteScope(){
+    const credential=account, route=routeKey;
+    return ()=>credential===account&&credential===gateway.credential()&&route===routeKey;
+  }
+  function clearNoteCache(){
+    clearTimeout(prefetchTimer);
+    prefetching=null;
+    prefetchAgain=false;
+    pendingStatuses.clear();
+    noteCache.clear();
+  }
+  function readNoteStatuses(ids,refreshUsage=true){
+    const fresh=[...new Set(ids)].filter(id=>!pendingStatuses.has(id));
+    if(fresh.length){
+      const sameScope=currentNoteScope();
+      const states=Promise.resolve().then(async()=>{
+        if(!sameScope())return fresh.map(()=>({state:'missing'}));
+        if(fresh.length===1)return [await gateway.storm.status(fresh[0],{refreshUsage})];
+        return gateway.storm.statuses(fresh,{refreshUsage});
+      }).then(result=>{
+        if(!Array.isArray(result)||result.length!==fresh.length)throw Error('没有收到完整的讲稿状态，请重试。');
+        return result;
+      });
+      fresh.forEach((id,index)=>{
+        const pending=states.then(result=>{
+          const state=result[index];
+          if(sameScope()&&state?.id===id&&state.state==='complete'&&state.note)cacheNote(id,state);
+          return state;
+        }).finally(()=>{if(pendingStatuses.get(id)===pending)pendingStatuses.delete(id);});
+        pendingStatuses.set(id,pending);
+      });
+    }
+    return ids.map(id=>pendingStatuses.get(id));
+  }
+  function scheduleNotePrefetch(){
+    if(!opened||!account)return;
+    clearTimeout(prefetchTimer);
+    prefetchTimer=setTimeout(()=>{
+      if(!opened||account!==gateway.credential())return;
+      if(prefetching){prefetchAgain=true;return;}
+      const style=mode!=='raw'?mode:noteMode!=='standard'?noteMode:preferredStyle().key;
+      const ids=[0,1,-1,2,-2].map(offset=>records(data?.pages[selected+offset])?.get(style))
+        .filter(record=>record?.state==='complete'&&record.id&&!noteCache.has(record.id)&&!pendingStatuses.has(record.id))
+        .map(record=>record.id);
+      if(!ids.length)return;
+      const run=Promise.allSettled(readNoteStatuses(ids,false));
+      prefetching=run;
+      void run.finally(()=>{
+        if(prefetching!==run)return;
+        prefetching=null;
+        if(prefetchAgain){prefetchAgain=false;scheduleNotePrefetch();}
+      });
+    },120);
+  }
   function styleFor(key){return styles.find(style=>style.key===key);}
+  function preferredStyle(){
+    const saved=getValue?.(styleSetting,null);
+    if(saved)return styles.find(style=>style.preset?.scope===saved.scope&&style.preset?.id===saved.id)||standardStyle;
+    const globalMode=getValue?.('ai-learning-settings-v1',{})?.mode;
+    return styles.find(style=>style.preset?.id===globalMode&&globalMode)||standardStyle;
+  }
+  function chooseStyle(key){
+    const style=styleFor(key);
+    if(style)setValue?.(styleSetting,style.preset?{scope:style.preset.scope,id:style.preset.id}:{id:'standard'});
+    openNotes(key);
+  }
+  async function openPreferredNote(){
+    const owner=account, lesson=course, index=selected;
+    const current=()=>opened&&owner===account&&gateway.credential()===owner&&course===lesson&&selected===index&&mode==='raw';
+    $('ai').disabled=true;
+    const status=$('status'), previous=status.textContent;
+    if(owner&&!catalogLoaded)status.textContent='正在读取 AI 整理提示词…';
+    try{await loadStyles();}
+    catch{
+      if(current()){
+        status.textContent='读取提示词失败。可以重试，或先用普通整理。';
+        if(!$('content').querySelector('[data-storm-default]')){
+          const fallback=el('button','使用普通整理');
+          fallback.type='button';
+          fallback.dataset.stormDefault='';
+          fallback.onclick=()=>openNotes('standard');
+          $('content').append(fallback);
+        }
+      }
+      return;
+    }finally{$('ai').disabled=false;}
+    if(!current())return;
+    status.textContent=previous;
+    const style=styleFor(noteMode);
+    openNotes((noteMode!=='standard'&&(style||records(pageNow())?.has(noteMode)))?noteMode:preferredStyle().key);
+  }
   function loadStyles(force=false){
     if(!account||catalogRequest||catalogLoaded&&!force)return catalogRequest;
     const owner=account;
@@ -675,7 +920,10 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
         label:item.label+' · v'+item.revision, option:item.label+' · v'+item.revision,
         preset:{scope:item.scope,id:item.id,revision:item.revision},
       })));
-      if(account===owner&&gateway.credential()===owner){styles=[standardStyle,...mapped];catalogLoaded=true;}
+      if(account===owner&&gateway.credential()===owner){
+        styles=[standardStyle,...mapped];catalogLoaded=true;
+        scheduleNotePrefetch();
+      }
     }).finally(()=>{if(catalogRequest===pending)catalogRequest=null;});
     catalogRequest=pending;
     return pending;
@@ -702,6 +950,8 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
       }
       renderRailStatus();
       if(opened)renderVersions();
+      if(batchDialog.open)renderBatch();
+      scheduleNotePrefetch();
     })().catch(()=>{}).finally(()=>{if(versionRequest===pending)versionRequest=null;});
     versionRequest=pending;
     return pending;
@@ -711,7 +961,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
     const finished=items.filter(item=>item.state==='complete').length;
     const queued=batch?.queue.has(page.index);
     const state=items.some(item=>item.state==='running')?'running':queued?'queued':finished?'complete':items.some(item=>item.state==='failed')?'failed':'';
-    const label={running:'AI 整理中',queued:'批量排队中',complete:'已完成',failed:'整理失败'}[state];
+    const label={running:'AI 整理中',queued:'批量排队中',complete:'AI 整理已完成',failed:'AI 整理失败'}[state];
     return {state,label:[label,finished?finished+' 份稿件':''].filter(Boolean).join('，')};
   }
   function renderRailStatus(){
@@ -725,96 +975,133 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
       button.title=(page.start===null?'本页暂无切页时间':captionTime(page.start))+(label?' · '+label:'');
     }
   }
-  function fillStyleSelect(select,includeSaved=false){
+  function fillStyleSelect(select,saved){
     const options=new Map(styles.map(style=>[style.key,style.option]));
-    if(includeSaved)for(const item of records(pageNow())?.values()||[])if(!options.has(item.style))options.set(item.style,item.label);
-    const key=JSON.stringify([...options]);
-    if(select.dataset.options!==key){
-      const previous=select.value;
-      select.replaceChildren(...[...options].map(([value,label])=>{
-        const option=el('option',label);option.value=value;return option;
-      }));
-      if(options.has(previous))select.value=previous;
-      select.dataset.options=key;
+    for(const item of saved?.values()||[])if(!options.has(item.style))options.set(item.style,item.label);
+    const entries=[...options];
+    const complete=entries.filter(([value])=>saved?.get(value)?.state==='complete');
+    const groups=complete.length?[
+      ['已整理',complete],['其他版本',entries.filter(([value])=>saved?.get(value)?.state!=='complete')],
+    ]:[['',entries]];
+    const key=JSON.stringify(groups);
+    if(select.dataset.options===key)return;
+    const previous=select.value;
+    select.replaceChildren();
+    for(const [label,items] of groups){
+      if(!items.length)continue;
+      const target=label?el('optgroup'):select;
+      if(label){target.label=label;select.append(target);}
+      for(const [value,name] of items){
+        const option=el('option',name);option.value=value;target.append(option);
+      }
     }
+    if(options.has(previous))select.value=previous;
+    select.dataset.options=key;
   }
   function renderVersions(){
-    const items=[...records(pageNow())?.values()||[]].filter(item=>item.style!=='standard');
-    const key=JSON.stringify([mode,items.map(item=>[item.style,item.label,item.state])]);
-    const box=$('versions');
-    if(box.dataset.versions!==key){
-      box.replaceChildren(...items.map(item=>{
-        const button=el('button',item.label);
-        button.type='button';
-        button.setAttribute('aria-pressed',String(mode===item.style));
-        button.onclick=()=>openNotes(item.style);
-        return button;
-      }));
-      box.dataset.versions=key;
-    }
-    fillStyleSelect($('prompt'),true);
-    $('prompt').hidden=mode==='raw'||styles.length<2&&items.length===0;
-    $('prompt').value=mode==='raw'?'standard':mode;
-  }
-  function timeButton(line){
-    const button=el('button',captionTime(line.start));
-    button.type='button';
-    button.title='回听这句原声';
-    button.onclick=()=>showVideo(line.start);
-    return button;
+    const select=$('prompt');
+    select.hidden=mode==='raw';
+    if(select.hidden)return;
+    fillStyleSelect(select,records(pageNow()));
+    select.value=mode;
+    select.title=select.selectedOptions[0]?.label||'讲稿版本';
   }
   function cancelTranslations(){
-    for(const request of captionRequests)request.abort();
+    for(const request of captionRequests.values())request.abort();
     captionRequests.clear();
   }
-  function addTranslation(block,text,line){
+  function addTranslation(block,text,caption){
     const button=el('button','翻译','storm-translate'), result=el('p','','storm-translation');
     button.type='button';
-    button.setAttribute('aria-label','翻译 '+captionTime(line.start)+' 的原字幕');
     result.hidden=true;
     result.setAttribute('role','status');
     button.onclick=async()=>{
-      const request=translateCaption(line.text);
+      const request=translateCaption(caption);
       if(!request)return;
-      captionRequests.add(request);
+      captionRequests.set(block,request);
       button.disabled=true;
       result.hidden=false;
       result.textContent='正在翻译…';
       try{
         const translation=await request.promise;
-        if(captionRequests.has(request))result.textContent=translation;
+        if(captionRequests.get(block)===request)result.textContent=translation;
       }catch(error){
-        if(captionRequests.has(request))result.textContent=error.message||'翻译失败，请重试。';
+        if(captionRequests.get(block)===request)result.textContent=error.message||'翻译失败，请重试。';
       }finally{
-        if(captionRequests.delete(request))button.disabled=false;
+        if(captionRequests.get(block)===request){
+          captionRequests.delete(block);
+          button.disabled=false;
+        }
       }
     };
     text.append(result);
     block.append(button);
   }
+  function updateCaptionLine(block,line){
+    const time=captionTime(line.start);
+    block.querySelector('time').textContent=time;
+    block.querySelector('.storm-boundary').hidden=!line.boundary;
+    block.querySelector('.storm-translate')?.setAttribute('aria-label','翻译 '+time+' 的原字幕');
+  }
   function appendLines(target,lines){
+    const existing=new Map([...target.querySelectorAll(':scope > .storm-line')].map(block=>[block.dataset.cue,block]));
+    let previous=null;
     for(const line of lines){
-      const block=el('div','','storm-line'),text=el('div');
-      text.append(el('p',line.text));
-      if(line.boundary)text.append(el('small','跨换页点','storm-boundary'));
-      block.append(timeButton(line),text);
-      if(translateCaption)addTranslation(block,text,line);
-      target.append(block);
+      let block=existing.get(line.key);
+      if(block)existing.delete(line.key);
+      else{
+        block=el('div','','storm-line');
+        block.dataset.cue=line.key;
+        const text=el('div');
+        text.append(el('p',line.text),el('small','跨换页点','storm-boundary'));
+        block.append(el('time','','storm-caption-time'),text);
+        if(translateCaption)addTranslation(block,text,line.text);
+      }
+      updateCaptionLine(block,line);
+      const next=previous?previous.nextElementSibling:target.firstElementChild;
+      if(block!==next)target.insertBefore(block,next);
+      previous=block;
+    }
+    for(const block of existing.values()){
+      const request=captionRequests.get(block);
+      captionRequests.delete(block);
+      request?.abort();
+      block.remove();
     }
   }
   function renderRaw(){
     const content=$('content');
-    cancelTranslations();
-    content.replaceChildren();
+    const top=content.getBoundingClientRect().top, scroll=content.scrollTop;
+    const anchor=[...content.querySelectorAll('.storm-line')].find(block=>block.getBoundingClientRect().bottom>top);
+    const anchorTop=anchor?.getBoundingClientRect().top;
     const lines=linesNow();
-    if(lines.length)appendLines(content,lines);
-    else content.append(el('p',!source.cues.length?'正在等待读取学校原字幕。可打开课堂的语音识别列表，或重读资料。':pageNow()?.start===null?'本页缺少切页时间，无法可靠绑定字幕。':'本页时段暂无匹配的原字幕。'));
-    if(pageNow()&&data.unassigned.length){
-      const extra=el('details'),summary=el('summary','未匹配到课件的字幕（'+data.unassigned.length+'）');
-      extra.append(summary);
-      appendLines(extra,data.unassigned);
-      content.append(extra);
+    content.querySelector(':scope > [data-storm-empty]')?.remove();
+    appendLines(content,lines);
+    if(!lines.length){
+      const empty=el('p',!source.cues.length?'正在等待读取学校原字幕。可打开课堂的语音识别列表，或重读资料。':pageNow()?.start===null?'本页缺少切页时间，无法可靠绑定字幕。':'本页时段暂无匹配的原字幕。');
+      empty.dataset.stormEmpty='';
+      content.prepend(empty);
     }
+    let extra=content.querySelector(':scope > details');
+    if(pageNow()&&data.unassigned.length){
+      if(!extra){
+        extra=el('details');
+        extra.append(el('summary'),el('p','','storm-status'),el('div'));
+        extra.addEventListener('toggle',()=>{
+          if(extra.open&&extra.isConnected)appendLines(extra.children[2],data.unassigned);
+        });
+        content.append(extra);
+      }
+      const reason=data.pages.some(page=>page.start!==null)?'这些原字幕早于全课第一张带时间的 PPT。':'本课程课件暂无可读取的切页时间。';
+      extra.children[0].textContent='全课未分配到 PPT 的原字幕（'+data.unassigned.length+'）';
+      extra.children[1].textContent=reason;
+      if(extra.open)appendLines(extra.children[2],data.unassigned);
+    }else if(extra){
+      appendLines(extra.children[2],[]);
+      extra.remove();
+    }
+    content.scrollTop=anchor?.isConnected?content.scrollTop+anchor.getBoundingClientRect().top-anchorTop:scroll;
+    $('status').textContent=source?.cues.length?'学校原字幕 · 已标注回放时间':'正在等待读取学校原字幕';
   }
   function action(text,handler){
     const button=el('button',text,'storm-primary');
@@ -840,24 +1127,60 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
     }
     return box;
   }
+  function selectedNoteText(copy){
+    const selection=shadow.getSelection?.()||doc.getSelection();
+    if(!selection||selection.isCollapsed||!copy.contains(selection.anchorNode)||!copy.contains(selection.focusNode))return '';
+    return String(selection).trim().slice(0,1000);
+  }
   function renderNote(state){
+    const promptLabel=styleFor(mode)?.preset?styleFor(mode).label:'';
     const content=$('content');
     cancelTranslations();
     content.replaceChildren();
     if(state.state==='complete'){
-      const note=state.note, lines=linesNow();
+      const note=state.note;
       content.append(renderTopic(note.summary));
-      for(const paragraph of note.paragraphs){
+      for(const [index,paragraph] of note.paragraphs.entries()){
         const block=el('section','','storm-note');
-        const related=paragraph.cues.map(index=>lines[index-1]).filter(Boolean);
+        const number=index+1;
+        const relatedLines=()=>paragraph.cues.map(index=>linesNow()[index-1]).filter(Boolean);
+        const related=relatedLines();
         const copy=el('div','','storm-note-copy');
-        root.ZhiyunLearning.renderMarkdown(doc,copy,paragraph.text,{renderDiagrams:false});
+        root.ZhiyunLearning.renderMarkdown(doc,copy,paragraph.text,{renderDiagrams:false,splitParagraphs:true});
         block.append(copy);
+        const actions=el('div','','storm-note-actions');
+        if(related.length||openQuestion)block.append(actions);
         if(related.length){
-          const refs=el('details'), summary=el('summary','核对原字幕（'+related.length+'）');
-          refs.append(summary);
-          appendLines(refs,related);
+          const refs=el('div','','storm-refs');
+          refs.id='storm-refs-'+number;refs.hidden=true;
+          const quote=el('button','❞');
+          quote.type='button';quote.title='核对原字幕（'+related.length+' 句）';
+          quote.setAttribute('aria-label','核对第 '+number+' 段原字幕（'+related.length+' 句）');
+          quote.setAttribute('aria-controls',refs.id);
+          quote.setAttribute('aria-expanded','false');
+          quote.onclick=()=>{
+            refs.hidden=!refs.hidden;
+            quote.setAttribute('aria-expanded',String(!refs.hidden));
+            if(!refs.hidden&&!refs.childElementCount)appendLines(refs,relatedLines());
+          };
+          actions.append(quote);
           block.append(refs);
+        }
+        if(openQuestion){
+          const ask=el('button','✦');
+          ask.type='button';ask.title='问这段讲稿，也可先选中文字';
+          ask.setAttribute('aria-label','问讲稿第 '+number+' 段');
+          ask.setAttribute('aria-expanded','false');
+          ask.setAttribute('aria-controls','ai-learning');
+          let excerpt='';
+          ask.onpointerdown=()=>{excerpt=selectedNoteText(copy);};
+          ask.onpointercancel=()=>{excerpt='';};
+          ask.onclick=event=>{
+            const selected=event.detail?excerpt:selectedNoteText(copy);
+            excerpt='';
+            showQuestion(ask,{number,text:paragraph.text,related:relatedLines(),excerpt:selected});
+          };
+          actions.append(ask);
         }
         content.append(block);
       }
@@ -869,9 +1192,14 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
       content.append(el('p','正在提炼本页重点并整理老师讲述…'));
       return;
     }
-    $('status').textContent=state.error||'整理成功占用 1 次 AI 问答额度。同一页已生成的稿件可直接复用。';
+    $('status').textContent=state.state==='failed'?'AI 整理失败 · '+(state.error||'可以重试。'):
+      state.error||'整理成功占用 1 次 AI 问答额度。同一页已生成的稿件可直接复用。';
+    if(promptLabel)content.append(el('p','本页将使用「'+promptLabel+'」整理。'));
     content.append(el('p','整理会使用本页原字幕与可用的 PPT 识别文字，完成后可逐段核对原句。'));
     if(styleFor(mode))action(state.state==='failed'?'重试整理本页':'整理本页',()=>void requestNote(true));
+    const transcript=el('div');
+    appendLines(transcript,linesNow());
+    content.append(transcript);
   }
   async function requestNote(generate){
     const page=pageNow(), lines=linesNow();
@@ -897,36 +1225,49 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
       return;
     }
     const input=pageInput(page);
-    function applyState(state){
-      remember(input,style,state);
-      renderRailStatus();
-      renderVersions();
-    }
-    $('content').replaceChildren();
-    $('status').textContent=generate?'正在提交本页整理…':'正在查找本页已有整理稿…';
+    const sameScope=currentNoteScope();
+    const cached=!generate&&(saved?.id?cachedNote(saved.id):cachedNote(JSON.stringify([pageKey(input),picked])));
+    if(cached){renderNote(cached);return;}
+    const content=$('content');
+    content.replaceChildren();
+    if(!generate)renderRaw();
+    $('status').textContent=generate?'正在提交本页整理…':'本页原字幕 · 正在查找已有讲稿…';
     stoppedAt=Date.now()+190000;
     async function readState(state){
+      if(!sameScope())return;
+      remember(input,style,state);
+      renderRailStatus();
       if(!still())return;
-      applyState(state);
+      renderVersions();
       renderNote(state);
       if(state.state!=='running')return;
       if(Date.now()>stoppedAt){$('status').textContent='整理仍在后台进行，可重新打开 AI 整理稿查询。';return;}
       timer=setTimeout(async()=>{
-        try{await readState(await gateway.storm.status(state.id));}
+        try{await readState(await readNoteStatuses([state.id])[0]);}
         catch(error){failure(error);}
       },1600);
     }
-    function failure(error){
+    async function failure(error){
       if(!still())return;
-      $('content').replaceChildren(el('p','需要时可切回原字幕继续阅读。'));
+      $('content').replaceChildren();
+      renderRaw();
       $('status').textContent=error.message;
-      action('查询本页整理稿',()=>void requestNote(false));
+      if(error.code==='storm_preset_changed'){
+        try{
+          await loadStyles(true);
+          if(!still())return;
+          renderVersions();
+          const updated=styles.find(item=>item.preset?.scope===style.preset?.scope&&item.preset?.id===style.preset?.id);
+          if(updated&&updated.key!==picked){openNotes(updated.key);return;}
+        }catch{}
+        if(still())action('选择普通整理',()=>chooseStyle('standard'));
+      }else action('查询本页整理稿',()=>void requestNote(false));
     }
     try{
       if(!generate&&saved?.id&&saved.state!=='failed'){
-        const result=await gateway.storm.status(saved.id);
-        if(!still())return;
+        const result=await readNoteStatuses([saved.id])[0];
         if(result.state!=='missing'){await readState(result);return;}
+        if(!still())return;
       }
       if(!styleFor(picked)){renderNote({state:'missing',error:'此版本的提示词已停用，可浏览仍保存的历史稿件。'});return;}
       const terms=(await getTerms(page.slide, page.index)||'').slice(0,1600);
@@ -936,27 +1277,34 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
   }
   function changeMode(value){
     mode=value;
+    viewKey=pageViewKey(viewPage);
+    if(mode!=='raw')noteMode=mode;
     cancelTranslations();
     resetRequest();
     $('raw').setAttribute('aria-pressed',String(mode==='raw'));
-    $('ai').setAttribute('aria-pressed',String(mode==='standard'));
+    $('ai').setAttribute('aria-pressed',String(mode!=='raw'));
     $('content').scrollTop=0;
     renderVersions();
-    if(mode!=='raw'){
-      const owner=account;
-      void loadStyles()?.then(()=>{if(opened&&owner===account)renderVersions();}).catch(()=>{});
-      void requestNote(false);
-    }
+    if(mode!=='raw')void requestNote(false);
     else{
-      $('status').textContent=source?.cues.length?'学校原字幕 · 点时间可回听':'正在等待读取学校原字幕';
+      $('content').replaceChildren();
       renderRaw();
     }
+    scheduleNotePrefetch();
   }
-  function pick(index){
-    if(index===selected||index<0||index>=data?.pages.length)return;
-    stopSeek();
-    $('replay-status').textContent='';
+  function resetWheel(){
+    cancelAnimationFrame(wheelFrame);
+    wheelFrame=0;
+    wheelDistance=0;
+    wheelAt=-Infinity;
+  }
+  function pick(index,fromWheel=false){
+    if(!fromWheel)resetWheel();
+    if(!pageNow())return;
+    if(index===selected||index<0||index>=data.pages.length){centerIndexPage();return;}
+    pendingBookmark=null;
     selected=index;
+    if(mode!=='raw'&&catalogLoaded&&!styleFor(mode)&&!records(pageNow())?.has(mode))mode='standard';
     viewKey='';
     update(true);
   }
@@ -964,51 +1312,68 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
     return data?.pages.filter(page=>page.cues.length&&records(page)?.get(style.key)?.state!=='complete')||[];
   }
   function renderBatch(){
-    fillStyleSelect($('batch-prompt'));
-    const style=styleFor($('batch-prompt').value)||standardStyle;
-    const count=candidates(style).length;
-    $('batch-status').textContent=batchMessage||(count?'准备整理 '+count+' 页。最多使用 '+count+' 次 AI 问答额度。':data?.pages.some(page=>page.cues.length)?'当前提示词下，已有原字幕的页面均已完成。':'等学校字幕与课件匹配后可以开始整理。');
-    $('batch-prompt').disabled=!!batch;
-    $('batch-size').value=groupedSupported?String(batchSize):'1';
-    $('batch-size').disabled=!!batch||!groupedSupported;
-    $('batch-size').title=groupedSupported?'':'当前网关支持逐页发送';
-    $('batch-start').disabled=!!batch||!count;
+    const status=$('batch-status');
+    const select=$('batch-prompt');
+    if(!batch)fillStyleSelect(select);
+    const style=styleFor(select.value)||standardStyle;
+    batchPlan=batch||batchSetup||!batchDialog.open?null:{style,pages:candidates(style)};
+    const count=batchPlan?.pages.length||0;
+    const estimate=count?'准备整理 '+count+' 页。最多使用 '+count+' 次 AI 问答额度。':
+      data?.pages.some(page=>page.cues.length)?'当前提示词下，已有原字幕的页面均已完成。':'等学校字幕与课件匹配后可以开始整理。';
+    const message=batchSetup?'正在读取提示词和已有讲稿…':
+      batch?batchMessage:[batchMessage,batchNotice,estimate].filter(Boolean).join(' ');
+    if(status.textContent!==message)status.textContent=message;
+    select.disabled=!!batch||!!batchSetup;
+    $('batch-start').disabled=!count;
     $('batch-stop').hidden=!batch;
+    $('batch-activity').hidden=!batch;
+    $('batch-close').textContent=batch?'收起':'关闭';
     $('batch').textContent=batch?'批量整理 '+batch.done+' / '+batch.total:'批量 AI 整理';
+    $('close').title=batch?'返回普通回放后，本次批量整理会继续进行。':'';
   }
   async function openBatch(){
     if(!account){close();gateway.openAccount();return;}
-    const owner=account;
-    $('batch-dialog').showModal();
-    renderBatch();
-    try{
-      await Promise.all([loadStyles(true),refreshVersions(),gateway.storm.grouped().then(supported=>{
-        if(account===owner&&gateway.credential()===owner)groupedSupported=supported;
-      }).catch(()=>{})]);
+    if(batchDialog.open)return;
+    if(batch){
+      batchDialog.showModal();
+      renderBatch();
+      return;
     }
-    catch{if(opened&&owner===account&&!batch)batchMessage='暂时无法读取提示词。可以先用普通整理。';}
-    if(opened&&owner===account)renderBatch();
+    const request={owner:account,route:routeKey};
+    batchSetup=request;
+    batchNotice='';
+    batchDialog.showModal();
+    renderBatch();
+    const [catalog,,grouped]=await Promise.allSettled([loadStyles(true),refreshVersions(),gateway.storm.grouped()]);
+    if(batchSetup!==request||!batchDialog.open||request.owner!==gateway.credential()||request.route!==routeKey)return;
+    batchSetup=null;
+    groupedSupported=grouped.status==='fulfilled'&&!!grouped.value;
+    if(catalog.status==='rejected')batchNotice='暂时无法更新提示词。请核对下方已加载的选项。';
+    const select=$('batch-prompt');
+    fillStyleSelect(select);
+    select.value=styleFor(noteMode)?.preset?noteMode:preferredStyle().key;
+    renderBatch();
   }
   function stopBatch(){
     if(!batch)return;
     batch.cancelled=true;
     batch=null;
-    batchMessage='已停止剩余页面。已提交的这组稿件会继续在后台处理。';
+    batchMessage='已停止发送剩余页。已发送的稿件仍会处理。';
     renderBatch();
     renderRailStatus();
   }
   async function startBatch(){
-    if(batch)return;
-    const style=styleFor($('batch-prompt').value)||standardStyle, pages=candidates(style);
+    if(!batchDialog.open||!batchPlan||account!==gateway.credential())return;
+    const {style,pages}=batchPlan;
     if(!pages.length)return;
-    const work={course,account,total:pages.length,done:0,failed:0,size:groupedSupported?batchSize:1,
+    const work={course,account,route:routeKey,total:pages.length,done:0,failed:0,size:groupedSupported?maxBatchPages:1,
       queue:new Set(pages.map(page=>page.index)),cancelled:false};
     batch=work;
     batchMessage='正在准备本次整理…';
     renderRailStatus();
     renderBatch();
-    const own=()=>work.course===course&&work.account===account&&account===gateway.credential();
-    const active=()=>batch===work&&opened&&own()&&!work.cancelled;
+    const own=()=>work.route===routeKey&&work.account===account&&account===gateway.credential();
+    const active=()=>batch===work&&own()&&!work.cancelled;
     function rememberBatch(input,state,page){
       if(!own())return;
       remember(input,style,state);
@@ -1039,6 +1404,10 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
           const entry=group[index];
           work.queue.delete(entry.page.index);
           rememberBatch(entry.input,states[index],entry.page);
+        }
+        if(active()&&states.some(state=>state.state==='running')){
+          batchMessage='正在整理 '+group.length+' 页，已处理 '+work.done+' / '+work.total+' 页。';
+          renderBatch();
         }
         const deadline=Date.now()+190000;
         while(active()){
@@ -1120,38 +1489,59 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
     panel.style.top=Math.min(bounds.top,innerHeight*.26)+'px';
     panel.hidden=!buttons.length;
   }
-  function revealIndexPage(button=indexRail.querySelector('[aria-current=page]')){
+  function centerIndexPage(button=indexRail.querySelector('[aria-current=page]')){
     if(!button)return;
+    const style=getComputedStyle(indexRail), horizontal=style.flexDirection==='row';
+    const start=horizontal?'left':'top', end=horizontal?'right':'bottom', size=horizontal?'width':'height';
+    const viewport=horizontal?indexRail.clientWidth:indexRail.clientHeight;
+    const padding=parseFloat(horizontal?style.paddingLeft:style.paddingTop);
+    const first=indexRail.firstElementChild.getBoundingClientRect(), last=indexRail.lastElementChild.getBoundingClientRect();
+    const span=Math.max(first[end],last[end])-Math.min(first[start],last[start]);
+    const overflow=span+2*padding>viewport;
+    const edge=overflow
+      ? Math.max(0,(viewport-Math.min(first[size],last[size]))/2-padding-parseFloat(style.gap))
+      : 0;
+    indexRail.style.setProperty('--storm-index-edge-space',edge+'px');
+    indexRail.toggleAttribute('data-center-edges',edge>0);
+    if(!overflow)return;
     const rail=indexRail.getBoundingClientRect(), page=button.getBoundingClientRect();
-    const left=rail.left+indexRail.clientLeft, top=rail.top+indexRail.clientTop;
-    const dx=page.left<left?page.left-left:Math.max(0,page.right-left-indexRail.clientWidth);
-    const dy=page.top<top?page.top-top:Math.max(0,page.bottom-top-indexRail.clientHeight);
-    if(dx||dy)indexRail.scrollBy({left:dx,top:dy,behavior:'instant'});
+    const inset=horizontal?indexRail.clientLeft:indexRail.clientTop;
+    const offset=page[start]+page[size]/2-(rail[start]+inset+viewport/2);
+    indexRail.scrollBy({left:horizontal?offset:0,top:horizontal?0:offset,behavior:'instant'});
+  }
+  function pageViewKey(identity){
+    return mode==='raw'?JSON.stringify([identity,linesNow(),data.unassigned,pageNow()?.start,source.cues.length]):
+      JSON.stringify([identity,linesNow().map(line=>line.text)]);
   }
   function update(force=false){
     const snapshot=read();
-    entry.hidden=!snapshot.eligible;
-    if(course&&course!==snapshot.course){
-      close(false);
-      course='';source=null;data=null;selected=0;mode='raw';viewKey='';railKey='';versionKey='';batchMessage='';
-      versions.clear();
-      pageHashes.clear();
-    }
-    if(pendingOpen&&snapshot.eligible){pendingOpen=false;show();globalThis.ZYStormEntry?.finish();return;}
-    if(!opened)return;
-    if(replayTime!==null && !snapshot.video?.isConnected){
-      if(!playerMissingUntil){
-        playerMissingUntil=Date.now()+12000;
-        stopSeek();
-        $('backdrop').style.clipPath='';
-        $('replay-status').textContent='正在等待播放器恢复…';
+    const keyForRoute=scopeKey(snapshot);
+    if(routeKey!==keyForRoute){
+      if(routeKey){
+        close(false);
+        course='';source=null;data=null;selected=0;mode='raw';noteMode='standard';viewKey='';viewPage='';railKey='';versionKey='';batchMessage='';
+        versions.clear();
+        pageHashes.clear();
+        clearNoteCache();
       }
-      if(Date.now()<playerMissingUntil)return;
-      hideVideo();
-      $('replay-status').textContent='播放器暂未恢复，请重试。';
+      routeKey=keyForRoute;
+    }
+    entry.hidden=!snapshot.eligible||opened;
+    if(snapshot.eligible&&!opened&&(!entry.isConnected||!headerAttached&&performance.now()>=nextHeaderCheck)){
+      headerAttached=placeReplayEntry(doc,entry);
+      entry.toggleAttribute('data-in-header',headerAttached);
+      nextHeaderCheck=performance.now()+1000;
+    }
+    if(!opened&&snapshot.eligible&&(pendingOpen||savedMode()===routeKey)){
+      pendingOpen=false;
+      show();
+      globalThis.ZYStormEntry?.finish();
       return;
     }
-    if(!snapshot.eligible){close(false);return;}
+    if(!opened){
+      if(batch&&batch.account!==gateway.credential())stopBatch();
+      return;
+    }
     course=snapshot.course;
     updateSync(snapshot);
     if(video!==snapshot.video){
@@ -1159,16 +1549,19 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
       video=snapshot.video;
       video?.addEventListener('play',quiet,true);
     }
-    if(replayTime!==null && (placed!==video || playerMissingUntil))showVideo(replayTime,video);
-    if(video && !placed && !video.paused)video.pause();
-    if(placed)positionVideo();
+    if(video&&!video.paused)video.pause();
     const previousAccount=account;
     account=gateway.credential();
     if(previousAccount!==account){
+      batchSetup=batchPlan=null;
+      if(batchDialog.open)batchDialog.close();
       stopBatch();
       versions.clear();versionKey='';versionRequest=null;catalogRequest=null;catalogLoaded=false;styles=[standardStyle];batchMessage='';groupedSupported=false;
+      clearNoteCache();
+      noteMode='standard';
       if(mode!=='raw')mode='standard';
     }
+    if(account&&!catalogLoaded&&previousAccount!==account)void loadStyles()?.catch(()=>{});
     if(!batch&&account&&performance.now()>=nextVersionCheck){
       nextVersionCheck=performance.now()+4000;
       if([...versions.values()].some(items=>[...items.values()].some(item=>item.state==='running')))void refreshVersions(true);
@@ -1178,16 +1571,26 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
       data=groupPages(snapshot.slides,snapshot.cues,snapshot.videoTime,snapshot.pptOffset);
       source=snapshot;
       selected=Math.min(selected,Math.max(0,data.pages.length-1));
+      if(pendingBookmark&&data.pages.length){
+        const restored=bookmarkIndex(data.pages,pendingBookmark);
+        if(restored>=0){selected=restored;pendingBookmark=null;}
+      }
     }
     if(!sourceChanged&&!force&&previousAccount===account)return;
-    const page=pageNow(), key=JSON.stringify([selected,page?.slide.url,page?.start,linesNow()]);
-    $('course').textContent=snapshot.title;
+    const page=pageNow(), pageIdentity=JSON.stringify(page?slideBookmark(page):null);
+    pptView.setPage(snapshot.course,page?pageIdentity:'');
+    const samePage=pageIdentity===viewPage;
+    const key=pageViewKey(pageIdentity);
+    const courseTitle=$('course');
+    courseTitle.textContent=courseTitle.title=snapshot.title;
+    courseTitle.hidden=!snapshot.title;
     $('page').textContent=page?(selected+1)+' / '+data.pages.length:'暂无 PPT';
     $('previous').disabled=!page||selected===0;
     $('next').disabled=!page||selected===data.pages.length-1;
-    $('replay').disabled=page?.start==null;
+    savePosition();
     $('ask').disabled=!page||!openQuestion;
-    $('replay').textContent=page?.start==null?'回看本页视频':'回看本页视频 '+captionTime(page.start);
+    $('page-match').textContent=!page?'正在等待读取 PPT。':page.start===null?'本页缺少 PPT 切页时间。':
+      '本页从 '+captionTime(page.start)+' 开始，已分配 '+page.cues.length+' 条原字幕。';
     const indexKey=JSON.stringify([snapshot.signature,snapshot.pptOffset,data.pages.length]);
     if(indexKey!==railKey){
       railKey=indexKey;
@@ -1203,10 +1606,12 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
     if(currentButton!==previousButton){
       previousButton?.removeAttribute('aria-current');
       currentButton?.setAttribute('aria-current','page');
-      if(currentButton)revealIndexPage(currentButton);
+      if(currentButton)centerIndexPage(currentButton);
+      else indexRail.removeAttribute('data-center-edges');
     }
     renderRailStatus();
     void refreshVersions();
+    if(batchDialog.open&&!batch)renderBatch();
     if(!$('previews').hidden)fillPreviews();
     const image=$('image'), url=page?.slide.url||'';
     if(url)image.alt='PPT 第 '+(selected+1)+' 页';
@@ -1218,37 +1623,44 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
       if(url)image.src=url;
       else image.removeAttribute('src');
     }
-    if(key===viewKey&&!force&&previousAccount===account)return;
+    const keepView=samePage&&previousAccount===account&&!force;
+    viewPage=pageIdentity;
+    if(mode!=='raw'&&keepView&&key===viewKey){
+      const lines=new Map(linesNow().map(line=>[line.key,line]));
+      for(const block of $('content').querySelectorAll('.storm-line')){
+        const line=lines.get(block.dataset.cue);
+        if(line)updateCaptionLine(block,line);
+      }
+      return;
+    }
+    if(keepView&&key===viewKey)return;
     viewKey=key;
-    changeMode(mode);
+    if(mode==='raw'&&keepView)renderRaw();
+    else changeMode(mode);
   }
-  function quiet(event){if(opened&&event.currentTarget!==placed)event.currentTarget.pause();}
+  function quiet(event){if(opened)event.currentTarget.pause();}
   $('image').hidden=true;
   $('image-empty').textContent='等待学校 PPT 画面';
   $('image').onerror=()=>{$('image').hidden=true;$('image-empty').hidden=false;$('image-empty').textContent='PPT 图片暂不可用，可点重读资料。';};
   $('image').onload=()=>{$('image').hidden=false;$('image-empty').hidden=true;};
   entry.onclick=show;
+  entry.style.cssText='appearance:none;display:inline-flex;align-items:center;vertical-align:middle;margin-inline:10px;padding:3px 10px;height:28px;border:1px solid #839fc9;border-radius:6px;color:#fff;background:#284f89;font:600 13px/1 system-ui,sans-serif;white-space:nowrap;cursor:pointer';
+  const entryStyle=el('style','#storm-open[hidden]{display:none!important} #storm-open{position:fixed;top:8px;right:clamp(10px,14vw,225px);z-index:2147483645} #storm-open[data-in-header]{position:static}');
+  doc.head.append(entryStyle);
   $('close').onclick=()=>close();
   $('previous').onclick=()=>pick(selected-1);
   $('next').onclick=()=>pick(selected+1);
   $('raw').onclick=()=>openNotes('raw');
-  $('ai').onclick=()=>openNotes('standard');
-  $('prompt').onchange=event=>openNotes(event.target.value);
-  $('ask').onclick=showQuestion;
-  $('conversation').onclick=()=>openConversation?.();
-  $('translation-settings').onclick=()=>openTranslationSettings?.();
+  $('ai').onclick=()=>{if(mode==='raw')void openPreferredNote();};
+  $('prompt').onchange=event=>chooseStyle(event.target.value);
+  $('ask').onclick=()=>showQuestion($('ask'));
   $('batch').onclick=()=>void openBatch();
   $('batch-prompt').onchange=()=>{batchMessage='';renderBatch();};
-  $('batch-size').onchange=()=>{
-    batchSize=Number($('batch-size').value);
-    setValue?.(sizeSetting,batchSize);
-    batchMessage='';renderBatch();
-  };
   $('batch-start').onclick=()=>void startBatch();
   $('batch-stop').onclick=stopBatch;
-  $('batch-close').onclick=()=>$('batch-dialog').close();
+  $('batch-close').onclick=()=>batchDialog.close();
   const preview=$('previews');
-  new ResizeObserver(()=>{if(opened)revealIndexPage();}).observe(indexRail);
+  new ResizeObserver(()=>{if(opened)centerIndexPage();}).observe(indexRail);
   function hidePreviewSoon(){
     clearTimeout(previewTimer);
     previewTimer=setTimeout(()=>{preview.hidden=true;},250);
@@ -1258,18 +1670,46 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
   indexRail.onscroll=()=>{if(!preview.hidden)fillPreviews();};
   preview.onpointerenter=()=>clearTimeout(previewTimer);
   preview.onpointerleave=hidePreviewSoon;
-  $('ppt').addEventListener('wheel',event=>{
-    if(!opened||Math.abs(event.deltaY)<=Math.abs(event.deltaX)||event.ctrlKey)return;
-    if(!pageNow())return;
+  const ppt=$('ppt');
+  ppt.addEventListener('pointerleave',resetWheel);
+  ppt.addEventListener('wheel',event=>{
+    const unit=event.deltaMode;
+    const {deltaX,deltaY}=event;
+    if(!opened||!pageNow()||event.ctrlKey||event.metaKey||Math.abs(deltaY)<=Math.abs(deltaX))return;
     event.preventDefault();
+    const distance=deltaY*(unit===1?wheelPageDistance/3:unit===2?wheelPageDistance:1);
     const now=performance.now();
-    if(now-wheelAt<270)return;
+    if(now-wheelAt>wheelGestureGap||wheelDistance*distance<0)wheelDistance=0;
     wheelAt=now;
-    pick(selected+Math.sign(event.deltaY));
+    wheelDistance+=distance;
+    if(wheelFrame||Math.abs(wheelDistance)<wheelPageDistance)return;
+    wheelFrame=requestAnimationFrame(()=>{
+      wheelFrame=0;
+      const pages=Math.trunc(wheelDistance/wheelPageDistance);
+      wheelDistance%=wheelPageDistance;
+      if(!pages||!pageNow())return;
+      const last=data.pages.length-1;
+      const target=Math.max(0,Math.min(last,selected+pages));
+      if(target===0||target===last)wheelDistance=0;
+      pick(target,true);
+    });
   },{passive:false});
   $('sources').onclick=()=>{const image=$('image');image.removeAttribute('src');loadSources();update(true);};
-  $('replay').onclick=()=>{const page=pageNow();if(page?.start!=null)showVideo(page.start);};
-  $('video-close').onclick=hideVideo;
+  doc.addEventListener('keydown',event=>{
+    if(!opened||event.defaultPrevented||event.key!=='Tab'||event.altKey||event.ctrlKey||event.metaKey)return;
+    const layers=['ai-learning','ai-questions','ai-capture-session','ai-selection-menu','ai-image-viewer','ai-crop',
+      'ai-card-dialog-layer','settings-dialog','web-settings-dialog','gateway-guide','guide-image-viewer'];
+    const scopes=batchDialog.open?[batchDialog]:[pane,...layers.map(id=>shadow.getElementById(id)).filter(Boolean)];
+    const focusable=[...shadow.querySelectorAll('button,input,select,textarea,a[href],[tabindex],summary')].filter(node=>
+      node.tabIndex>=0&&!node.matches(':disabled')&&node.getClientRects().length&&node.checkVisibility({visibilityProperty:true})&&
+      scopes.some(scope=>scope.contains(node)));
+    if(!focusable.length)return;
+    const current=focusable.indexOf(shadow.activeElement);
+    const next=current<0?(event.shiftKey?focusable.length-1:0):
+      (current+(event.shiftKey?-1:1)+focusable.length)%focusable.length;
+    event.preventDefault();
+    focusable[next].focus();
+  });
   doc.addEventListener('keydown',event=>{
     if(!opened||event.defaultPrevented||event.isComposing||event.key!=='Escape')return;
     if(['ai-image-viewer','ai-crop','ai-card-dialog-layer','settings-dialog'].some(id=>{
@@ -1278,16 +1718,17 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, prepa
     }))return;
     event.preventDefault();
     if($('batch-dialog').open)$('batch-dialog').close();
+    else if($('sync').open){$('sync').open=false;$('sync').querySelector('summary').focus();}
     else if(!preview.hidden)preview.hidden=true;
     else if(!closeAssistant?.())close();
-    else if(!shadow.activeElement)$('conversation').focus({preventScroll:true});
+    else if(!shadow.activeElement)$('ask').focus({preventScroll:true});
   });
   const extension=runtime();
   if(extension)void (globalThis.ZYStormEntry?.ready ?? extension.sendMessage({type:'zy-storm-entry',action:'consume'}).then(result=>result?.ok)).then(shouldOpen=>{
     if(!shouldOpen)return;
     pendingOpen=true;update();
   }).catch(()=>{});
-  return {update,close,currentSlide,active:()=>opened,videoOpen:()=>!!placed};
+  return {update,close,currentSlide,active:()=>opened};
 }
 root.ZYStormReading={groupPages,mount,mountTimetable,recordSample};
 if(typeof module!=='undefined'&&module.exports)module.exports={...root.ZYStormReading,syncTargets};

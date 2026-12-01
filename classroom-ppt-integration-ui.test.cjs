@@ -34,8 +34,12 @@ const fs=require('node:fs'),assert=require('node:assert/strict'),{chromium}=requ
   const pixels=async (source,points=[[.2,.2],[.8,.2],[.2,.8],[.8,.8]])=>page.evaluate(({source,points})=>new Promise((resolve,reject)=>{const i=new Image();i.onload=()=>{const c=document.createElement('canvas');c.width=i.width;c.height=i.height;const ctx=c.getContext('2d');ctx.drawImage(i,0,0);resolve({size:[c.width,c.height],colors:points.map(([x,y])=>[...ctx.getImageData(Math.floor(c.width*x),Math.floor(c.height*y),1,1).data].slice(0,3))});};i.onerror=reject;i.src=source;}),{source,points});
   const expectColors=value=>{const expected=[[220,40,40],[40,180,70],[30,90,220],[245,200,30]];for(let i=0;i<4;i++)for(let channel=0;channel<3;channel++)assert.ok(Math.abs(value.colors[i][channel]-expected[i][channel])<15,'PPT pixels '+i+': '+value.colors[i]);};
   const imageRect=before.image,center={x:imageRect.x+imageRect.width/2,y:imageRect.y+imageRect.height/2};
-  const checkFocus=(slide,stageWidth)=>{assert.ok(Math.abs(slide.width-(stageWidth-12)*.64)<2);assert.ok(Math.abs(slide.height-slide.width*9/16)<2);};
-  checkFocus(before.slide,1440);
+  const checkFocus=({slide,video},stageWidth)=>{
+   assert.ok(slide.x<20&&slide.y<20&&slide.width>stageWidth*.6);
+   assert.ok(Math.abs(slide.height-slide.width*9/16)<2);
+   assert.ok(video.x>=slide.right&&video.y>slide.y&&video.right<=stageWidth);
+  };
+  checkFocus(before,1440);
   const rendered=await ui.locator('#slide-viewport').screenshot();
   const edges=await pixels('data:image/png;base64,'+rendered.toString('base64'),[[.01,.45],[.99,.45]]);
   assert.ok(edges.colors.every(rgb=>rgb.every(channel=>channel>245)),'both white edges of the wide slide remain visible in the taller viewport');
@@ -46,8 +50,8 @@ const fs=require('node:fs'),assert=require('node:assert/strict'),{chromium}=requ
   // Middle capture must not leave the slide viewport in its left-button drag state.
   const manualGeometry=await page.evaluate(()=>values['ppt-free-window-v2']??null);
   await page.evaluate(()=>document.exitFullscreen());await page.waitForFunction(()=>!document.fullscreenElement);await page.waitForTimeout(180);
-  let windowed=await layout();assert.equal(windowed.fullscreen,undefined);checkFocus(windowed.slide,1200);assert.equal(await ui.evaluate(host=>host.parentElement===document.body),true);
-  await page.setViewportSize({width:1000,height:700});await page.waitForTimeout(180);windowed=await layout();checkFocus(windowed.slide,1000);
+  let windowed=await layout();assert.equal(windowed.fullscreen,undefined);checkFocus(windowed,1200);assert.equal(await ui.evaluate(host=>host.parentElement===document.body),true);
+  await page.setViewportSize({width:1000,height:700});await page.waitForTimeout(180);windowed=await layout();checkFocus(windowed,1000);
   await page.setViewportSize({width:1440,height:900});await page.waitForTimeout(180);await ui.locator('#focus-fullscreen').click();await page.waitForFunction(()=>document.fullscreenElement?.id==='player');await page.waitForTimeout(180);assert.deepEqual(await layout(),before,'re-entering fullscreen restores current PPT and video geometry');assert.deepEqual(await page.evaluate(()=>values['ppt-free-window-v2']??null),manualGeometry,'capture and fullscreen transitions preserve manual PPT geometry');
   // Exercise the shared launcher action and actual getSlide callback from the full installer.
   await ui.locator('#collapse').click();await ui.locator('#compact-explain').click();await page.waitForFunction(()=>aiBodies.length===2);const original=await pixels(await page.evaluate(()=>aiBodies[1].input.at(-1).content.find(x=>x.type==='input_image').image_url));assert.deepEqual(original.size,[1600,900]);expectColors(original);assert.doesNotMatch(await ui.locator('#ai-status').textContent(),/未授权|尚未授权/);assert.deepEqual(await layout(),before);assert.equal(await page.evaluate(()=>shares),0);assert.equal(await page.evaluate(()=>nativeCalls),0);assert.deepEqual(await page.evaluate(()=>otherRequests),[]);assert.ok((await page.evaluate(()=>schoolReads)).every(url=>url.startsWith('https://')));assert.deepEqual(errors,[]);
@@ -60,6 +64,27 @@ const fs=require('node:fs'),assert=require('node:assert/strict'),{chromium}=requ
   await ui.getByRole('button',{name:'移除 PPT'}).click();
   assert.equal(await attachment.isHidden(),true);
   await page.screenshot({path:'.test-media/classroom-ppt-integration-regression.png'});
+  await ui.locator('#ai-close').click();
+  await ui.locator('#slides').hover();
+  const zoom=ui.getByRole('slider',{name:'PPT 缩放'});
+  await zoom.press('End');
+  assert.equal(await zoom.inputValue(),'300');
+  assert.deepEqual((await layout()).slide,before.slide);
+  const zoomed=await layout();
+  await page.mouse.move(center.x,center.y);
+  await page.mouse.down();
+  await page.mouse.move(center.x+52,center.y-38,{steps:5});
+  await page.mouse.up();
+  assert.notEqual((await layout()).image.x,zoomed.image.x);
+  assert.deepEqual((await layout()).slide,before.slide,'dragging a zoomed image moves content within its window');
+  await page.mouse.click(center.x,center.y,{button:'middle'});
+  await preview.waitFor();
+  assert.deepEqual(await preview.boundingBox(),await ui.locator('#slide-viewport').boundingBox());
+  await ui.locator('#ai-crop-cancel').click();
+  await ui.locator('#slides').hover();
+  await ui.getByRole('button',{name:'适应整页',exact:true}).click();
+  assert.equal(await zoom.inputValue(),'100');
+  assert.deepEqual(await layout(),before);
   console.log('PASS: complete userscript classroom focus/fullscreen, actual getSlide and middle drag/compact-explain, real PPT pixels via HTTP-to-HTTPS GM Blob, local mock AI, no sharing or native capture and no layout change.');
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

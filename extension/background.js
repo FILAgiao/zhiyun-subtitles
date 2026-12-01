@@ -115,6 +115,22 @@ async function captureSenderTab(api,sender){
  try{return await pending;}finally{if(captureQueues.get(windowId)===pending)captureQueues.delete(windowId);}
 }
 let pendingStormEntry=Promise.resolve();
+const stormEntryKey=id=>'zy-storm-entry-v2:'+id;
+const stormPopupKey=id=>'zy-storm-popup:'+id;
+const stormEntryTimeout=12000;
+function queueStormEntry(task){
+ const next=pendingStormEntry.then(task);
+ pendingStormEntry=next.catch(()=>{});
+ return next;
+}
+async function bindStormPopup(storage,tab){
+ if(!storage||!Number.isInteger(tab.id)||!Number.isInteger(tab.openerTabId))return;
+ const key=stormEntryKey(tab.openerTabId), values=await storage.get(key);
+ const intents=(values[key]||[]).filter(expiry=>expiry>=Date.now());
+ const expiry=intents.shift();
+ if(!expiry)return;
+ await storage.set({[key]:intents,[stormPopupKey(tab.id)]:Date.now()+60000});
+}
 async function handleStormEntry(chrome,sender,action){
  const storage=chrome.storage?.session,tab=sender.tab;
  if(!storage||sender.id!==chrome.runtime.id||sender.frameId!==0||!Number.isInteger(tab?.id))return {ok:false};
@@ -123,31 +139,29 @@ async function handleStormEntry(chrome,sender,action){
  const timetable=school&&/^\/(?:coursepage\/?)?$/.test(url.pathname);
  const replay=school&&/^\/living(?:page|room)\/?$/.test(url.pathname)||
    url.origin==='https://interactivemeta.cmc.zju.edu.cn'&&/^#\/replay(?:[/?]|$)/.test(url.hash);
- const key=id=>'zy-storm-entry:'+id;
+ const key=stormEntryKey(tab.id);
  if(timetable&&action==='arm'){
-   await storage.set({[key(tab.id)]:Date.now()+12000});
+   const values=await storage.get(key), now=Date.now();
+   const intents=(values[key]||[]).filter(expiry=>expiry>=now);
+   await storage.set({[key]:[...intents,now+stormEntryTimeout]});
    return {ok:true};
  }
  if(timetable&&action==='clear'){
-   await storage.remove(key(tab.id));
+   await storage.remove(key);
    return {ok:true};
  }
  if(!replay||action!=='consume')return {ok:false};
  const params=new URLSearchParams(url.hash.split('?')[1]||url.search);
  if(!params.get('course_id')||!params.get('sub_id'))return {ok:false};
- const keys=[tab.id,tab.openerTabId].filter(Number.isInteger).map(key);
- const values=await storage.get(keys);
- const match=keys.find(k=>values[k]);
- if(!match)return {ok:false};
- await storage.remove(match);
- return {ok:values[match]>=Date.now()};
+ const popupKey=stormPopupKey(tab.id), values=await storage.get([key,popupKey]);
+ await storage.remove([key,popupKey]);
+ const now=Date.now();
+ return {ok:values[popupKey]>=now||(values[key]||[]).some(expiry=>expiry>=now)};
 }
 if(typeof chrome!=='undefined'){
  chrome.runtime.onMessage.addListener((message,sender,respond)=>{
   if(message?.type==='zy-storm-entry'){
-   const next=pendingStormEntry.then(()=>handleStormEntry(chrome,sender,message.action));
-   pendingStormEntry=next.catch(()=>{});
-   next.then(respond,()=>respond({ok:false}));
+   queueStormEntry(()=>handleStormEntry(chrome,sender,message.action)).then(respond,()=>respond({ok:false}));
    return true;
   }
   if(message?.type==='zy-analytics-queue'){
@@ -174,7 +188,10 @@ if(typeof chrome!=='undefined'){
   if(message?.type!=='zy-capture-visible')return;
   captureSenderTab(chrome,sender).then(data=>respond({ok:true,data}),error=>respond({ok:false,error:error.message||'浏览器原生截图暂不可用。'}));return true;
  });
- chrome.tabs?.onRemoved?.addListener(tab=>{void chrome.storage?.session?.remove(['zy-analytics-queue:'+tab,'zy-storm-entry:'+tab]).catch(()=>{});});
+ chrome.tabs?.onCreated?.addListener(tab=>{void queueStormEntry(()=>bindStormPopup(chrome.storage?.session,tab));});
+ chrome.tabs?.onRemoved?.addListener(tab=>{
+  void queueStormEntry(()=>chrome.storage?.session?.remove(['zy-analytics-queue:'+tab,stormEntryKey(tab),stormPopupKey(tab)]));
+ });
  chrome.runtime.onConnect.addListener(port=>{
   if(port.name!=='zy-request'||port.sender?.id!==chrome.runtime.id||!/^https?:\/\//.test(port.sender?.url||'')){port.disconnect();return;}
   const controller=new AbortController();let started=false,timer,timedOut=false;

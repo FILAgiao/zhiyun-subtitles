@@ -145,6 +145,8 @@ class StormNotesTests(unittest.TestCase):
         prompt = self.events[0]['input'][0]['content']
         self.assertIn('最多 24 个字', prompt)
         self.assertIn('**学习率**决定更新步长', prompt)
+        self.assertIn('可沿用同一例子和术语', prompt)
+        self.assertIn('只引用同一页的字幕', prompt)
         self.assertEqual(len(json.loads(self.events[0]['input'][-1]['content'])['pages']),3)
         usage = self.call('/v1/me', method='GET')[2]['usage']
         self.assertEqual((usage['requests'],usage['storm_pages'],usage['total_tokens']),(2,2,120))

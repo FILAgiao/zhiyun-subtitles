@@ -64,6 +64,19 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
   // Own extension commands may authorize their synthetic UI click internally.
   // This path runs after first-capture assertions and grants no activeTab toolbar privilege.
   const commandStart=await nativeCount();await page.bringToFront();await worker.evaluate(async()=>{const [tab]=await chrome.tabs.query({active:true,currentWindow:true});await chrome.tabs.sendMessage(tab.id,{type:'zy-capture-page'});});await host.locator('#ai-crop-image').waitFor();await page.mouse.move(0,0);await page.mouse.down();await page.mouse.move(1000,700,{steps:8});await page.mouse.up();await host.locator('#ai-crop-send').click();await host.locator('#ai-log .ai-message[data-role=user] img').waitFor({state:'visible',timeout:12000});await host.locator('#ai-log').getByText('本地原生截图回答').waitFor();assert.equal(await host.locator('#ai-attachment').isVisible(),false);assert.equal(await worker.evaluate(()=>nativeRequests),commandStart+1);assert.equal(await generic.shareCalls(),0);const commandColors=await host.locator('#ai-log .ai-message[data-role=user] img').evaluate(image=>new Promise(resolve=>{const draw=()=>{const canvas=document.createElement('canvas');canvas.width=image.naturalWidth;canvas.height=image.naturalHeight;const ctx=canvas.getContext('2d');ctx.drawImage(image,0,0);resolve([[...ctx.getImageData(150,150,1,1).data],[...ctx.getImageData(450,150,1,1).data]]);};image.complete?draw():image.onload=draw;}));assert.ok(commandColors[0][0]>220&&commandColors[0][1]<30);assert.ok(commandColors[1][1]>220&&commandColors[1][0]<30);assert.deepEqual(generic.errors,[]);
-  console.log('PASS: actual loaded MV3 Edge captureVisibleTab, persistent all_urls, first page middle drag without toolbar grant, cross-origin image/iframe pixels, inactive-tab failure never shares, video click/manual and direct drag routing, PPT-only fast selection, narrow-region rejection, classroom manual buttons, preserved video retry and fullscreen remain correct.');
+  await host.locator('#ai-close').click();
+  await page.evaluate(()=>{document.body.style.minHeight='2400px';window.scrollTo(0,800);});
+  const tinyCount=await nativeCount();
+  await drag(page,620,195,625,200);
+  const tinyPreview=host.locator('#ai-crop-preview');
+  await tinyPreview.waitFor();
+  assert.deepEqual(await tinyPreview.boundingBox(),{x:620,y:195,width:5,height:5});
+  const tinyMenu=await host.locator('.ai-crop-head').boundingBox();
+  assert.deepEqual([tinyMenu.x+tinyMenu.width/2,tinyMenu.y],[622.5,208]);
+  assert.equal(await nativeCount(),tinyCount+1);
+  await host.locator('#ai-crop-cancel').click();
+  assert.deepEqual(generic.errors,[]);
+
+  console.log('PASS: actual loaded MV3 Edge captureVisibleTab, persistent all_urls, first page middle drag without toolbar grant, cross-origin image/iframe pixels, inactive-tab failure never shares, video and PPT selection, narrow-region rejection, 5 px crop anchoring after scrolling, preserved video retry and fullscreen.');
  }finally{await context.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

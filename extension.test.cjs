@@ -22,11 +22,11 @@ test('store package uses MV3 and persistent screenshot access with local code an
  assert.equal(m.permissions.includes('tabs'),false,'persistent pixels do not require unrestricted tab metadata');
  assert.equal(m.content_scripts[0].all_frames,false);
  assert.deepEqual(m.content_scripts.find(script=>script.js.includes('portal-bridge.js')).matches,['https://47.77.182.216.sslip.io/gateway/*'],'the official bridge must also run with query strings and hash links');
- assert.deepEqual(m.content_scripts.find(script=>script.js.includes('storm-playback.js')),{
-  matches:['https://classroom.zju.edu.cn/livingpage*','https://classroom.zju.edu.cn/livingroom*'],
-  js:['storm-playback.js'],run_at:'document_start',all_frames:false,world:'MAIN',
+ assert.deepEqual(m.content_scripts.find(script=>script.js.includes('storm-entry.js')),{
+  matches:['https://classroom.zju.edu.cn/livingpage*','https://classroom.zju.edu.cn/livingroom*','https://interactivemeta.cmc.zju.edu.cn/*'],
+  js:['storm-entry.js'],run_at:'document_start',all_frames:false,
  });
- assert.deepEqual(fs.readdirSync('dist/extension').sort(),['THIRD_PARTY_NOTICES.txt','background.js','content.js','icon128.png','icon16.png','icon32.png','icon48.png','manifest.json','portal-bridge.js','storm-entry.js','storm-playback.js'].sort());
+ assert.deepEqual(fs.readdirSync('dist/extension').sort(),['THIRD_PARTY_NOTICES.txt','background.js','content.js','icon128.png','icon16.png','icon32.png','icon48.png','manifest.json','portal-bridge.js','storm-entry.js'].sort());
  assert.match(fs.readFileSync('dist/extension/content.js','utf8'),/const DEFAULT_ORIGIN="https:\/\/47\.77\.182\.216\.sslip\.io\/gateway"/);
 });
 const {captureSenderTab}=require('./extension/background.js');

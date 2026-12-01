@@ -86,17 +86,29 @@ function seekTime(video,time){
  for(const [start,end] of ranges){const value=Math.max(start,Math.min(Math.max(start,end-.05),time)),d=Math.abs(value-time);if(d<distance){closest=value;distance=d;}}
  return closest;
 }
-function pairedLayout(bounds,videoRatio=16/9,slideRatio=4/3,focus=false){
+function pairedLayout(bounds,videoRatio=16/9,slideRatio=4/3){
  const {left,top,width,height}=bounds;
  const gap=Math.min(12,width*.02), usableHeight=height-Math.min(96,height*.18);
  // In split view match the painted heights even for a 4:3 slide next to 16:9 video.
- // In focus view divide available width 64:36, keeping both sources uncropped.
- const relativeHeight=focus ? (36/64)*slideRatio/videoRatio : 1;
- const slideHeight=Math.min((width-gap)/(slideRatio+relativeHeight*videoRatio),usableHeight/Math.max(1,relativeHeight));
- const videoHeight=slideHeight*relativeHeight,slideWidth=slideHeight*slideRatio,videoWidth=videoHeight*videoRatio;
+ const slideHeight=Math.min((width-gap)/(slideRatio+videoRatio),usableHeight);
+ const slideWidth=slideHeight*slideRatio,videoWidth=slideHeight*videoRatio;
  const x=left+(width-slideWidth-gap-videoWidth)/2,center=top+usableHeight/2;
  return{slide:{left:x,top:center-slideHeight/2,width:slideWidth,height:slideHeight},
-        video:{left:x+slideWidth+gap,top:center-videoHeight/2,width:videoWidth,height:videoHeight}};
+        video:{left:x+slideWidth+gap,top:center-slideHeight/2,width:videoWidth,height:slideHeight}};
+}
+function focusLayout(bounds,videoRatio,slideRatio){
+ const {left,top,width,height}=bounds;
+ const inset=Math.min(12,width*.025,height*.025);
+ const gap=Math.min(24,width*.03);
+ const rowWidth=width-2*inset-gap,usableHeight=height-2*inset;
+ const captionSpace=Math.min(132,usableHeight*.3);
+ const slideWidth=Math.min(rowWidth*.64,(usableHeight-captionSpace)*slideRatio);
+ const videoWidth=Math.min(rowWidth*.36,usableHeight*.56*videoRatio);
+ const videoHeight=videoWidth/videoRatio;
+ return {
+  slide:{left:left+inset,top:top+inset,width:slideWidth,height:slideWidth/slideRatio},
+  video:{left:left+width-inset-videoWidth,top:top+height-inset-videoHeight,width:videoWidth,height:videoHeight}
+ };
 }
 // A transformed live-player ancestor is the fixed containing block. Measure its
 // actual scale and origin instead of treating its local CSS coordinates as screen coordinates.
@@ -108,5 +120,5 @@ function placeVideo(video,r){
  video.style.setProperty('width',r.width/sx+'px','important');video.style.setProperty('height',r.height/sy+'px','important');
  video.style.setProperty('left',(r.left-origin.left)/sx+'px','important');video.style.setProperty('top',(r.top-origin.top)/sy+'px','important');
 }
-root.ZYClassroomMedia={isClassroom,voicePane,voiceContent,voiceRows,liveTranscriptPane,liveTranscriptRows,isLivingroomLiveVideo,slides,imageSelector,imageURL,isLive,classroomMode,timeline,seekTime,pairedLayout,placeVideo,videoStyleKeys:['width','height','margin','margin-left','margin-top','margin-right','margin-bottom','padding-top','padding-right','padding-bottom','padding-left','position','left','top','right','bottom','z-index','object-fit','transform','translate','rotate','scale','box-sizing','min-width','min-height','max-width','max-height']};
+root.ZYClassroomMedia={isClassroom,voicePane,voiceContent,voiceRows,liveTranscriptPane,liveTranscriptRows,isLivingroomLiveVideo,slides,imageSelector,imageURL,isLive,classroomMode,timeline,seekTime,pairedLayout,focusLayout,placeVideo,videoStyleKeys:['width','height','margin','margin-left','margin-top','margin-right','margin-bottom','padding-top','padding-right','padding-bottom','padding-left','position','left','top','right','bottom','z-index','object-fit','transform','translate','rotate','scale','box-sizing','min-width','min-height','max-width','max-height']};
 })(typeof globalThis!=='undefined'?globalThis:this);

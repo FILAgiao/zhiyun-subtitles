@@ -60,6 +60,22 @@ const source = fs.readFileSync('warm-theme.js', 'utf8') + '\n' + fs.readFileSync
   async function finished(page) {
     await page.waitForFunction(() => calls.length === 1 && document.querySelector('#host').shadowRoot.querySelector('#ai-learning').getAttribute('aria-busy') === 'false');
   }
+  async function assertToolbarAlignment(host, hasHistory = false) {
+    const aiActions = [...(hasHistory ? ['#ai-crop-use'] : []), '#ai-crop-send', '#ai-crop-translate'];
+    const [close, draw, collection, ...ai] = await Promise.all([
+      '#ai-crop-cancel', '#ai-crop-draw', '.ai-clip-favorite', ...aiActions
+    ].map(selector => host.locator(selector).boundingBox()));
+    const right = box => box.x + box.width;
+    const bottom = box => box.y + box.height;
+    const near = (a, b) => Math.abs(a - b) < 1;
+    assert.ok(ai.every(box => near(box.width, ai[0].width) && near(box.y, ai[0].y)));
+    assert.ok(near(draw.x, ai[0].x) && near(right(collection), right(ai.at(-1))), 'both rows share their outer edges');
+    assert.ok(near(draw.width, collection.width) && near(draw.y, collection.y));
+    assert.ok(ai.every(box => near(box.height, draw.height)) && near(draw.height, collection.height), 'all actions have the same height');
+    assert.ok(near(right(close), right(collection)) && bottom(close) < ai[0].y, 'close is in its own row');
+    assert.ok(near(ai[0].y - bottom(close), draw.y - bottom(ai[0])), 'vertical gaps match');
+    if (!hasHistory) assert.ok(near(collection.x, ai[1].x), 'both rows share their columns');
+  }
   const history = marker => [{role: 'user', text: marker + '_QUESTION'}, {role: 'assistant', text: marker + '_ANSWER'}];
   const indexed = (id, origin = COURSE) => ({id, origin, title: id, course: '测试课程', source: '文字提问', updated: Date.now()});
   try {
@@ -70,6 +86,7 @@ const source = fs.readFileSync('warm-theme.js', 'utf8') + '\n' + fs.readFileSync
       await crop(page, host);
       let panel = await toolbar.boundingBox();
       assert.deepEqual([panel.x + panel.width, panel.y], [600, 368]);
+      await assertToolbarAlignment(host);
       await host.locator('#ai-crop-cancel').click();
 
       await crop(page, host, {x: 720, y: 610}, {x: 1198, y: 890});
@@ -91,6 +108,47 @@ const source = fs.readFileSync('warm-theme.js', 'utf8') + '\n' + fs.readFileSync
         return panel.left >= 8 && panel.top >= 8 && panel.right <= 312 && panel.bottom <= 472;
       });
       await host.locator('#ai-crop-cancel').click();
+      await page.close();
+    }
+
+    // A small crop stays at the gesture coordinates, even on a scrolled page.
+    {
+      const {page, host} = await mount();
+      const toolbar = host.locator('.ai-crop-head');
+      await page.evaluate(() => {
+        document.body.style.height = '3000px';
+        window.scrollTo(0, 1200);
+      });
+      await crop(page, host, {x: 670, y: 205}, {x: 650, y: 190});
+      let panel = await toolbar.boundingBox();
+      assert.deepEqual([panel.x + panel.width / 2, panel.y], [660, 213]);
+      assert.deepEqual(await host.locator('#ai-crop-preview').boundingBox(), {x: 650, y: 190, width: 20, height: 15});
+      await host.locator('#ai-crop-cancel').click();
+
+      await crop(page, host, {x: 620, y: 210}, {x: 625, y: 215});
+      panel = await toolbar.boundingBox();
+      assert.deepEqual([panel.x + panel.width / 2, panel.y], [622.5, 223]);
+      assert.deepEqual(await host.locator('#ai-crop-preview').boundingBox(), {x: 620, y: 210, width: 5, height: 5});
+      await host.locator('#ai-crop-cancel').click();
+
+      await page.mouse.click(620, 210, {button: 'middle'});
+      await host.locator('#ai-crop-image').waitFor();
+      assert.equal(await host.locator('.ai-crop-actions').isHidden(), true, 'manual selection shows only its prompt and close button');
+      await host.locator('#ai-crop-cancel').click();
+
+      await crop(page, host, {x: 1160, y: 860}, {x: 1180, y: 875});
+      panel = await toolbar.boundingBox();
+      assert.deepEqual([panel.x + panel.width, panel.y + panel.height], [1192, 852]);
+      await host.locator('#ai-crop-cancel').click();
+
+      await page.setViewportSize({width: 385, height: 245});
+      await crop(page, host, {x: 170, y: 103}, {x: 188, y: 120});
+      panel = await toolbar.boundingBox();
+      assert.equal(panel.y, 128, 'a compact menu uses the free space below the crop in a short viewport');
+      assert.ok(panel.y + panel.height <= 237);
+      await toolbar.locator('#ai-crop-draw').click();
+      await toolbar.locator('#ai-crop-circle').click();
+      await toolbar.locator('#ai-crop-cancel').click();
       await page.close();
     }
 
@@ -196,7 +254,7 @@ const source = fs.readFileSync('warm-theme.js', 'utf8') + '\n' + fs.readFileSync
       if (translate) {
         assert.match(JSON.stringify(request.input), /OLD_HISTORY_QUESTION/);
         assert.match(request.input.at(-1).content[0].text, /红色圈画标出的这句话翻译成中文/);
-        assert.match(request.input[0].content, /大学课程学习助手.*最小例子/);
+        assert.match(request.input[0].content, /大学课程学习助手.*最小例子/s);
       } else {
         assert.doesNotMatch(JSON.stringify(request.input), /OLD_HISTORY/);
       }
@@ -229,6 +287,7 @@ const source = fs.readFileSync('warm-theme.js', 'utf8') + '\n' + fs.readFileSync
       const {page, host} = await mount({session: {history: history("NARROW_HISTORY"), open: false}});
       await page.setViewportSize({width: 320, height: 844});
       await crop(page, host);
+      await assertToolbarAlignment(host, true);
       const aiRow = await host.locator('.ai-crop-ai-actions').boundingBox();
       const drawButton = await host.locator('#ai-crop-draw').boundingBox();
       assert.ok(aiRow.y + aiRow.height <= drawButton.y, 'AI actions get a full row on narrow screens');
@@ -260,8 +319,10 @@ const source = fs.readFileSync('warm-theme.js', 'utf8') + '\n' + fs.readFileSync
     }
     {
       const {page, host} = await mount();
-      await page.setViewportSize({width: 320, height: 700});
+      await page.setViewportSize({width: 493, height: 700});
       await crop(page, host);
+      await assertToolbarAlignment(host);
+      await page.screenshot({path: '.test-media/screenshot-menu-' + artifactVersion + '.png'});
       await host.locator('#ai-crop-translate').click();
       await finished(page);
       const question = await page.evaluate(() => calls[0].input.at(-1).content[0].text);

@@ -14,12 +14,14 @@ const picture=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQ
 const redPicture=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC','base64');
 const legacySummary='学习率与更新步长，老师进一步解释不同取值对模型训练和参数更新的影响。';
 const movie=`<!doctype html><html><head><title>课表回放测试</title></head><body>
+<header style="display:flex;align-items:center;height:44px;background:#303030;color:white"><span>课堂回放</span><button>收藏</button><button>点赞</button></header>
 <video id="mainVideo" src="/fixture-media.mp4" style="width:900px;height:500px" muted preload="auto" playsinline></video>
 <section id="pane-ppt">
-  <div class="tab-ppt"><img src="/fixture-ppt.png"><time class="time">00:00:00</time></div>
+  <div class="tab-ppt"><img src="/fixture-ppt.png"><time class="time">00:00:01</time></div>
   <div class="tab-ppt"><img src="/fixture-ppt-other.png"><time class="time">00:00:08</time></div>
 </section>
 <section id="pane-voice">
+  <div class="trans-item"><span class="item-title">00:00:00</span><div class="trans-lan"><span>片头原字幕。</span></div></div>
   <div class="trans-item"><span class="item-title">00:00:01</span><div class="trans-lan"><span>第一张课件的原字幕。</span></div></div>
   <div class="trans-item"><span class="item-title">00:00:09</span><div class="trans-lan"><span>第二张课件讨论学习率。</span></div></div>
 </section></body></html>`;
@@ -28,27 +30,11 @@ const longMovie=movie.replace('</section>',Array.from({length:34},(_,index)=>
     String(index).padStart(2,'0')+'</time></div>'
 ).join('')+'</section>');
 async function openReading(page){
-  await page.locator('#settings-open').click();
-  await page.getByRole('tab',{name:'画面与布局'}).click();
-  await page.locator('#settings-layout-panel #storm-open').click();
-}
-async function waitForSeek(page){
-  try{
-    await page.waitForFunction(()=>document.querySelector('#zy-subtitle-host')?.shadowRoot
-      .querySelector('[data-storm=replay-status]').textContent.startsWith('已定位 00:08'),null,{timeout:14000});
-  }catch(error){
-    console.error(await page.evaluate(()=>{
-      const video=document.getElementById('mainVideo'),reader=document.querySelector('#zy-subtitle-host')?.shadowRoot;
-      return {time:video?.currentTime,duration:video?.duration,ready:video?.readyState,seeking:video?.seeking,
-        ranges:Array.from({length:video?.seekable.length||0},(_,i)=>[video.seekable.start(i),video.seekable.end(i)]),
-        status:reader?.querySelector('[data-storm=replay-status]').textContent};
-    }));
-    throw error;
-  }
+  await page.locator('header #storm-open').click();
 }
 
-async function serve(context) {
-  await context.route(school+'/**', route=>{
+async function serve(context, beforeReplay) {
+  await context.route(school+'/**', async route=>{
     const url=new URL(route.request().url());
     if(url.pathname==='/fixture-media.mp4'){
       const range=/^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range||'');
@@ -63,14 +49,181 @@ async function serve(context) {
       return route.fulfill({status:200,body:redPicture,contentType:'image/png'});
     if(url.pathname==='/fixture-ppt.png')
       return route.fulfill({status:200,body:picture,contentType:'image/png'});
-    if(url.pathname==='/livingpage')
+    if(url.pathname==='/livingpage'){
+      await beforeReplay?.(url);
       return route.fulfill({status:200,body:url.searchParams.has('fixture_second') ? movie.replace(/<video .*?<\/video>/, '<template id="delayed-video">$&</template>') :
         url.searchParams.has('fixture_long') ? longMovie : movie,contentType:'text/html; charset=utf-8'});
+    }
     return route.fulfill({body:`<main class="personal_course_table">
       <ul><li class="class_opt" onclick="window.open('${replay}&fixture_long=1','_blank')"><span class="course_status">回放</span></li>
       <li class="class_opt" onclick="window.open('${replay}&fixture_second=1','_blank')"><span class="course_status">回放</span></li>
       <li class="class_opt"><span class="course_status">直播中</span></li></ul></main>`,contentType:'text/html; charset=utf-8'});
   });
+}
+
+async function readerState(){
+  const browser=await chromium.launch({headless:true,executablePath});
+  try{
+    const page=await browser.newPage({viewport:{width:1100,height:750}});
+    await page.route('https://fixture-reader.test/**',route=>route.fulfill({
+      contentType:'text/html',body:'<header><button id="school">学校按钮</button></header><div id="reader-host"></div>',
+    }));
+    await page.goto('https://fixture-reader.test/');
+    await page.addScriptTag({path:'ppt-viewport.js'});
+    await page.addScriptTag({path:'storm-reading.js'});
+    await page.evaluate(()=>{
+      const shadow=document.querySelector('#reader-host').attachShadow({mode:'open'});
+      const css=document.createElement('style');
+      css.textContent='[hidden]{display:none!important}';
+      shadow.append(css);
+      const entry=document.createElement('button');
+      entry.id='storm-open';entry.textContent='暴风吸入';
+      const preset={scope:'user',id:'review',revision:1,label:'复习稿',prompt:'复习'};
+      const slides=Array.from({length:3},(_,index)=>({time:index*100,url:location.href+'?ppt='+index}));
+      const snapshot={eligible:true,course:'fixture-course',title:'测试课程',video:null,slides,signature:'fixture',
+        offset:0,pptOffset:0,anchors:[],cues:[],videoTime:time=>time+snapshot.offset};
+      window.pendingNotes=[];
+      const gateway={
+        credential:()=>'fixture',
+        prompts:{list:async()=>({prompts:[preset]})},
+        storm:{
+          grouped:()=>new Promise(resolve=>{window.finishSetup=()=>resolve(false);}),
+          pages:async()=>({pages:{}}),
+          note:body=>new Promise(resolve=>pendingNotes.push({body,finish:()=>resolve({state:'complete'})})),
+        },
+      };
+      const reader=ZYStormReading.mount({shadow,entry,gateway,read:()=>({...snapshot}),loadSources(){},
+        getTerms:async()=>'',getValue:(key,fallback)=>key==='storm-reading-note-style-v1'?preset:fallback,
+        translateCaption:()=>({promise:Promise.resolve('字幕翻译'),abort(){}}),
+      });
+      window.updateCaptions=(starts,offset=0)=>{
+        snapshot.cues=starts.map((start,index)=>({start,end:start+.5,original:'原字幕 '+index}));
+        snapshot.offset=offset;
+        reader.update();
+      };
+      reader.update();
+    });
+    const entry=page.locator('#storm-open'), reader=page.locator('#storm-reader');
+    await entry.click();
+    const batchButton=reader.locator('[data-storm=batch]');
+    await batchButton.focus();
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'reader-host');
+    await batchButton.click();
+    const dialog=reader.locator('dialog');
+    const start=dialog.getByRole('button',{name:'开始批量整理'});
+    await dialog.getByText('正在读取提示词和已有讲稿…').waitFor();
+    assert.equal(await start.isDisabled(),true);
+    await page.evaluate(()=>window.finishSetup());
+    await dialog.getByText('等学校字幕与课件匹配后可以开始整理。').waitFor();
+    assert.equal(await start.isDisabled(),true);
+    await page.evaluate(()=>window.updateCaptions([1]));
+    await dialog.getByText(/最多使用 1 次/).waitFor();
+    await page.evaluate(()=>window.updateCaptions([1,101,201]));
+    await dialog.getByText(/最多使用 3 次/).waitFor();
+    assert.equal(await start.isEnabled(),true);
+    assert.equal(await dialog.getByRole('combobox',{name:'提示词'}).evaluate(select=>select.selectedOptions[0].text),'复习稿 · v1');
+    await start.click();
+    await page.waitForFunction(()=>pendingNotes.length===1);
+    await dialog.getByRole('button',{name:'收起'}).click();
+    await reader.getByRole('button',{name:'返回普通回放'}).click();
+    assert.equal(await entry.evaluate(node=>node===document.activeElement),true);
+    await page.evaluate(()=>pendingNotes[0].finish());
+    await page.waitForFunction(()=>pendingNotes.length===2);
+    await entry.click();
+    await batchButton.click();
+    await dialog.getByRole('button',{name:'停止剩余页'}).click();
+    await page.evaluate(()=>pendingNotes[1].finish());
+    await dialog.getByText(/已停止发送剩余页/).waitFor();
+    assert.deepEqual(await page.evaluate(()=>pendingNotes.map(job=>job.body.preset.id)),['review','review']);
+    await dialog.getByRole('button',{name:'关闭'}).click();
+    const body=reader.locator('[data-storm=content]');
+    const stamps=Array.from({length:60},(_,index)=>index+1);
+    await page.evaluate(stamps=>window.updateCaptions(stamps),stamps);
+    await reader.getByRole('button',{name:'翻译 00:01 的原字幕'}).click();
+    await reader.getByText('字幕翻译',{exact:true}).waitFor();
+    await body.evaluate(node=>{node.scrollTop=400;});
+    const scroll=await body.evaluate(node=>node.scrollTop);
+    assert.ok(scroll>0);
+    await page.evaluate(stamps=>window.updateCaptions(stamps,1),stamps);
+    assert.equal(await body.evaluate(node=>node.scrollTop),scroll);
+    assert.equal(await reader.getByRole('button',{name:'翻译 00:02 的原字幕'}).count(),1);
+    assert.equal(await reader.getByText('字幕翻译',{exact:true}).count(),1);
+    assert.equal(await page.evaluate(()=>pendingNotes.length),2);
+  }finally{await browser.close();}
+}
+
+async function readerNotePrefetch(){
+  const browser=await chromium.launch({headless:true,executablePath});
+  try{
+    const page=await browser.newPage();
+    await page.route('https://fixture-reader.test/**',route=>route.fulfill({
+      contentType:'text/html',body:'<header></header><div id="reader-host"></div>',
+    }));
+    await page.goto('https://fixture-reader.test/');
+    await page.addScriptTag({path:'ppt-viewport.js'});
+    await page.addScriptTag({path:'storm-reading.js'});
+    await page.evaluate(async()=>{
+      const shadow=document.querySelector('#reader-host').attachShadow({mode:'open'});
+      const css=document.createElement('style');
+      css.textContent='[hidden]{display:none!important}';
+      shadow.append(css);
+      const entry=document.createElement('button');
+      entry.id='storm-open';entry.textContent='暴风吸入';
+      const slides=[0,10,20].map(time=>({time,url:location.href+'?ppt='+time}));
+      const cues=slides.map(({time},index)=>({start:time+.5,end:time+1,original:'原字幕 '+(index+1)}));
+      const lesson='fixture-course';
+      const saved={};
+      for(let index=0;index<2;index++){
+        const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([
+          lesson,index+':'+slides[index].time,[cues[index].original],
+        ])));
+        const key=Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,'0')).join('');
+        saved[key]=[{id:'saved-'+(index+1),style:'standard',label:'AI 整理稿',state:'complete'}];
+      }
+      window.ZhiyunLearning={renderMarkdown(_doc,copy,text){copy.textContent=text;}};
+      window.noteRequests=[];window.statusRequests=[];
+      const gateway={
+        credential:()=>'test-account',
+        prompts:{list:async()=>({prompts:[]})},
+        storm:{
+          pages:async()=>({pages:saved}),
+          statuses:(ids,options)=>{
+            statusRequests.push({ids,...options});
+            return new Promise(resolve=>{window.resolvePrefetch=()=>resolve(ids.map(id=>({
+              id,state:'complete',note:{summary:'讲稿 '+id,paragraphs:[{text:'已有整理内容 '+id,cues:[1]}]},
+            })));});
+          },
+          status:async(id,options)=>{statusRequests.push({ids:[id],...options});throw Error('重复查询');},
+          note:async body=>{noteRequests.push(body);return {state:'missing'};},
+        },
+      };
+      const snapshot={eligible:true,course:lesson,title:'测试课程',slides,signature:'fixture',
+        offset:0,pptOffset:0,anchors:[],cues,videoTime:time=>time};
+      ZYStormReading.mount({shadow,entry,gateway,read:()=>snapshot,loadSources(){},getTerms:async()=>''}).update();
+    });
+    await page.locator('#storm-open').click();
+    const reader=page.locator('#storm-reader');
+    await page.waitForFunction(()=>typeof resolvePrefetch==='function');
+    await reader.getByRole('button',{name:'AI 整理稿',exact:true}).click();
+    await reader.getByText('原字幕 1',{exact:true}).waitFor();
+    await reader.getByRole('button',{name:'下一页'}).click();
+    await reader.getByText('原字幕 2',{exact:true}).waitFor();
+    await page.evaluate(()=>resolvePrefetch());
+    await reader.getByText('已有整理内容 saved-2',{exact:true}).waitFor();
+    await reader.locator('[data-storm=ppt]').hover();
+    await page.mouse.wheel(0,-100);
+    await reader.getByText('已有整理内容 saved-1',{exact:true}).waitFor();
+    await reader.getByRole('button',{name:/第 3 页/}).click();
+    await reader.getByRole('button',{name:'整理本页',exact:true}).waitFor();
+    await reader.getByText('原字幕 3',{exact:true}).waitFor();
+    await reader.getByRole('button',{name:'上一页'}).click();
+    await reader.getByText('已有整理内容 saved-2',{exact:true}).waitFor();
+    await reader.getByRole('button',{name:'下一页'}).click();
+    await reader.getByRole('button',{name:'整理本页',exact:true}).waitFor();
+    assert.deepEqual(await page.evaluate(()=>statusRequests),[{ids:['saved-1','saved-2'],refreshUsage:false}]);
+    assert.deepEqual(await page.evaluate(()=>noteRequests.map(body=>[body.page,body.generate])),[['2:20',false]]);
+  }finally{await browser.close();}
 }
 
 async function reading() {
@@ -91,8 +244,10 @@ async function reading() {
       window.stormCalls=[];window.questionBodies=[];window.translationBodies=[];window.paid=0;
       const note={summary:legacySummary,paragraphs:[
         {text:'- **学习率**决定更新步长。\n- 步长太大可能跳过最优点。',cues:[1]},
+        {text:'学习率越大，每次沿着梯度方向更新参数的幅度就越大。步长过大时，参数可能反复跨过低点，造成损失振荡，光看更新次数无法判断是否收敛。步长太小时，即使梯度方向正确，也需要较多迭代才能接近低点。因此实践中需要同时观察训练和验证误差，结合当前任务和数据调整学习率。',cues:[1]},
       ]};
       const prompt={scope:'official',id:'review',revision:1,label:'复习稿',prompt:'按复习顺序梳理。'};
+      const longPrompt={scope:'official',id:'long',revision:2,label:'从课程原理到最终案例逐步展开的课堂笔记和期末复习整理版本',prompt:'按原理和案例整理。'};
       const saved=new Map();
       async function hash(value){
         const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value)));
@@ -100,11 +255,12 @@ async function reading() {
       }
       async function submit(input){
         const page=await hash([input.lesson,input.page,input.cues]);
-        const style=input.preset?await hash([prompt.scope,prompt.id,prompt.revision,prompt.label,prompt.prompt]):'standard';
+        const preset=[prompt,longPrompt].find(item=>item.id===input.preset?.id);
+        const style=preset?await hash([preset.scope,preset.id,preset.revision,preset.label,preset.prompt]):'standard';
         const id=page+':'+style;
         if(input.generate&&!saved.has(id)){
           window.paid++;
-          saved.set(id,{id,page,style,state:'running',label:input.preset?'复习稿 · v1':'AI 整理稿',
+          saved.set(id,{id,page,style,state:'running',label:preset?preset.label+' · v'+preset.revision:'AI 整理稿',
             note:input.preset?{...note,summary:'复习讲稿 '+input.page}:note});
         }
         return saved.get(id)||{state:'missing'};
@@ -114,7 +270,7 @@ async function reading() {
           const pathname=new URL(options.url).pathname.replace(/^\/gateway(?=\/)/,'');
           let data={};
           if(pathname==='/v1/me')data={permissions:{learning:true,translation:true},usage:{requests:window.paid,request_limit:4},capabilities:{storm_reading:true,storm_reading_styles:true,storm_grouped_notes:true}};
-          if(pathname==='/v1/prompts')data={prompts:[prompt]};
+          if(pathname==='/v1/prompts')data={prompts:[prompt,longPrompt]};
           if(pathname==='/v1/ark/responses'){
             window.translationBodies.push(JSON.parse(options.data));
             data={output:[{type:'message',content:[{type:'output_text',text:'This is the transcript for the first slide.'}]}]};
@@ -159,6 +315,8 @@ async function reading() {
     await page.addScriptTag({content:fs.readFileSync('zhiyun-subtitles.user.js','utf8')});
     const ui=page.locator('#zy-subtitle-host');
     const reader=ui.locator('#storm-reader');
+    const courseTitle='机器学习与数据分析专题：从课堂中的基本概念到模型评估、部署和研究案例';
+    await page.evaluate(title=>{document.title=title;},courseTitle);
     try{await openReading(page);}
     catch(error){
       console.error(errors,await page.evaluate(()=>({url:location.href,
@@ -166,13 +324,74 @@ async function reading() {
       throw error;
     }
     await reader.getByText('第一张课件的原字幕。',{exact:true}).waitFor();
+    const header=reader.locator('.storm-head');
+    const course=header.locator('[data-storm=course]');
+    await page.setViewportSize({width:1920,height:1080});
+    const desktopHeader=await header.boundingBox();
+    const desktopGrid=await reader.locator('.storm-grid').boundingBox();
+    assert.equal(desktopHeader.width,1600);
+    assert.equal(desktopHeader.x,desktopGrid.x);
+    assert.equal(desktopHeader.width,desktopGrid.width);
+    assert.ok(desktopHeader.height<=45);
+    assert.equal(await course.getAttribute('title'),courseTitle);
+    const desktopLauncher=await reader.locator('#storm-launcher').boundingBox();
+    assert.ok(Math.abs(desktopLauncher.x+desktopLauncher.width-(desktopGrid.x+desktopGrid.width-12))<1);
+    if(process.env.STORM_LAYOUT_PREVIEW)await page.screenshot({path:process.env.STORM_LAYOUT_PREVIEW});
+    await page.setViewportSize({width:1440,height:900});
     const ppt=reader.locator('[data-storm=ppt]');
     const currentPage=reader.locator('[data-storm=index] [aria-current=page]');
     assert.equal(await currentPage.textContent(),'01');
+    const notes=reader.locator('#storm-notes'),splitter=reader.getByRole('separator',{name:'调整讲稿栏宽度'});
+    const defaultNotes=await notes.boundingBox();
+    assert.ok(Math.abs(defaultNotes.width-392)<2);
+    const divider=await splitter.boundingBox();
+    const dividerX=divider.x+divider.width/2,dividerY=divider.y+divider.height/2;
+    await page.mouse.move(dividerX,dividerY);
+    await page.mouse.down();
+    await page.mouse.move(dividerX+52,dividerY,{steps:6});
+    await page.mouse.up();
+    assert.ok(Math.abs((await notes.boundingBox()).width-340)<2);
+    await splitter.press('ArrowLeft');
+    assert.equal(await splitter.getAttribute('aria-valuenow'),'364');
+    const zoom=reader.getByRole('slider',{name:'PPT 缩放'});
+    const remember=reader.getByRole('checkbox',{name:'本课沿用'});
+    const image=ppt.locator('img');
+    await image.evaluate(el=>el.decode());
+    const unzoomed=await image.boundingBox();
+    await zoom.press('End');
+    assert.equal(await zoom.inputValue(),'300');
+    assert.ok((await image.boundingBox()).width>2.9*unzoomed.width);
+    assert.equal(await ppt.evaluate(el=>getComputedStyle(el).overflow),'hidden');
+    const visibleBox=await ppt.boundingBox(), pointX=visibleBox.x+visibleBox.width/2,pointY=visibleBox.y+visibleBox.height/2;
+    await page.mouse.move(pointX,pointY);
+    await page.mouse.down();
+    await page.mouse.move(pointX+58,pointY-41,{steps:5});
+    await page.mouse.up();
+    assert.match(await image.evaluate(el=>el.style.transform),/translate\(58px, -41px\)/);
+    assert.deepEqual(await ppt.boundingBox(),visibleBox);
     await ppt.hover();
-    await page.mouse.wheel(0,420);
+    await page.mouse.wheel(0,100);
     await reader.getByText('第二张课件讨论学习率。',{exact:true}).waitFor();
     assert.equal(await currentPage.textContent(),'02');
+    assert.equal(await zoom.inputValue(),'100');
+    await image.evaluate(el=>el.decode());
+    await reader.getByRole('button',{name:'放大 PPT',exact:true}).click();
+    await remember.check();
+    await reader.getByRole('button',{name:'上一页',exact:true}).click();
+    assert.equal(await zoom.inputValue(),'110');
+    await reader.getByRole('button',{name:'适应整页',exact:true}).click();
+    assert.equal(await zoom.inputValue(),'100');
+    await remember.uncheck();
+    await reader.getByRole('button',{name:'下一页',exact:true}).click();
+    assert.equal(await zoom.inputValue(),'100');
+    const unassigned=reader.getByText('全课未分配到 PPT 的原字幕（1）',{exact:true});
+    await unassigned.click();
+    await reader.getByText('片头原字幕。',{exact:true}).waitFor();
+    await unassigned.click();
+    const launcher=reader.locator('#storm-launcher');
+    assert.deepEqual(await launcher.locator('button').allTextContents(),['','','']);
+    assert.ok((await launcher.boundingBox()).width<=115);
+    assert.equal(await reader.locator('.storm-head').getByRole('button',{name:/AI 对话|翻译设置/}).count(),0);
     const layout=await ppt.boundingBox();
     await reader.getByRole('navigation',{name:'课件页码'}).hover();
     const previews=reader.locator('[data-storm=previews]');
@@ -196,23 +415,30 @@ async function reading() {
     await fullSummary.waitFor();
     await reader.getByText('完整概要',{exact:true}).click();
     assert.equal(await reader.locator('.storm-note-copy li').count(),2);
+    assert.equal(await reader.locator('.storm-note-copy ul').evaluate(list=>getComputedStyle(list).listStyleType),'disc');
     assert.equal(await reader.locator('.storm-note-copy strong').textContent(),'学习率');
+    assert.equal(await reader.locator('.storm-note-copy').nth(1).locator('p').count(),2);
     await reader.getByText('整理依据 · 本页原字幕与可用的 PPT 识别文字',{exact:true}).waitFor();
-    await reader.getByText('核对原字幕（1）').click();
-    await reader.getByText('第二张课件讨论学习率。',{exact:true}).waitFor();
-    await page.locator('#mainVideo').evaluate(video=>{
-      video.addEventListener('play',()=>setTimeout(()=>{video.currentTime=0;},210),{once:true});
-    });
-    await reader.getByRole('button',{name:/回看本页视频/}).click();
-    await reader.getByRole('button',{name:'收起视频'}).waitFor();
-    await waitForSeek(page);
-    await page.waitForFunction(()=>document.querySelector('video').currentTime>=7.9);
-    assert.equal(await page.evaluate(()=>document.querySelectorAll('video').length),1);
-    const slot=await reader.locator('[data-storm=video]').boundingBox();
-    const position=await page.locator('#mainVideo').boundingBox();
-    assert.ok(Math.abs(slot.x-position.x)<2&&Math.abs(slot.y-position.y)<2);
-    assert.equal(await page.evaluate(({x,y,width,height})=>document.elementFromPoint(x+width/2,y+height/2)?.id,slot),'mainVideo');
-    await reader.getByRole('button',{name:'收起视频'}).click();
+    const quote=reader.getByRole('button',{name:'核对第 1 段原字幕（1 句）'});
+    const refs=reader.locator('#storm-refs-1');
+    assert.equal(await refs.isHidden(),true);
+    assert.deepEqual(await quote.locator('..').getByRole('button').allTextContents(),['❞','✦']);
+    await quote.press('Enter');
+    await refs.getByText('第二张课件讨论学习率。',{exact:true}).waitFor();
+    assert.equal(await quote.getAttribute('aria-expanded'),'true');
+    assert.equal(await refs.locator('time').textContent(),'00:09');
+    if(process.env.STORM_NOTE_PREVIEW)await reader.locator('.storm-text').screenshot({path:process.env.STORM_NOTE_PREVIEW});
+    await quote.press('Enter');
+    assert.equal(await refs.isHidden(),true);
+    assert.equal(await reader.getByRole('button',{name:/回看本页视频|收起视频/}).count(),0);
+    const popup=context.waitForEvent('page');
+    await reader.getByRole('link',{name:'观看老师的视频（新标签页）'}).click();
+    const replayTab=await popup;
+    await replayTab.waitForURL(page.url());
+    assert.equal(await replayTab.evaluate(()=>window.opener),null);
+    assert.equal(await replayTab.evaluate(()=>sessionStorage.getItem('zy-storm-reader-mode-v1')),null);
+    await replayTab.close();
+    await reader.getByAltText('PPT 第 2 页').waitFor();
     await reader.getByRole('button',{name:'原字幕',exact:true}).click();
     await reader.getByRole('button',{name:'AI 整理稿'}).click();
     await reader.getByText('学习率与更新步长',{exact:true}).waitFor();
@@ -222,16 +448,38 @@ async function reading() {
     const batch=reader.locator('[data-storm=batch-dialog]');
     await batch.getByRole('option',{name:'复习稿 · v1'}).waitFor({state:'attached'});
     await batch.getByRole('combobox',{name:'提示词'}).selectOption({label:'复习稿 · v1'});
-    await batch.getByRole('combobox',{name:'每次发送页数'}).selectOption('2');
+    assert.equal(await batch.getByRole('combobox',{name:'每次发送页数'}).count(),0);
     await batch.getByRole('button',{name:'开始批量整理'}).click();
     await batch.getByText(/成功 2 页，未完成 0 页/).waitFor();
     await batch.getByRole('button',{name:'关闭'}).click();
-    await reader.getByRole('button',{name:'复习稿 · v1',exact:true}).click();
+    const versions=reader.getByRole('combobox',{name:'讲稿版本'});
+    assert.equal(await versions.locator('optgroup[label="已整理"] option').count(),2);
+    assert.equal(await versions.locator('optgroup[label="其他版本"] option').count(),1);
+    assert.equal(await reader.getByRole('button',{name:'复习稿 · v1',exact:true}).count(),0);
+    const ordinary=await versions.inputValue();
+    await versions.selectOption({label:'复习稿 · v1'});
     await reader.getByText('复习讲稿 1:8',{exact:true}).waitFor();
+    await reader.getByRole('button',{name:'原字幕',exact:true}).click();
+    assert.equal(await versions.isHidden(),true);
     await reader.getByRole('button',{name:'AI 整理稿',exact:true}).click();
+    await reader.getByText('复习讲稿 1:8',{exact:true}).waitFor();
+    await reader.getByRole('button',{name:'问此页',exact:true}).click();
+    const styledAssistant=ui.locator('#ai-learning');
+    await styledAssistant.locator('#ai-mode option[value=review]:checked').waitFor({state:'attached'});
+    await styledAssistant.getByRole('button',{name:'收起问此页'}).click();
+    await page.setViewportSize({width:390,height:820});
+    const longOption=versions.locator('option').filter({hasText:'从课程原理到最终案例'});
+    await versions.selectOption(await longOption.getAttribute('value'));
+    const versionBox=await versions.boundingBox();
+    const textBox=await reader.locator('.storm-text').boundingBox();
+    assert.ok(versionBox.x>=textBox.x&&versionBox.x+versionBox.width<=textBox.x+textBox.width);
+    await page.setViewportSize({width:1440,height:900});
+    await reader.getByText('本页将使用「从课程原理到最终案例逐步展开的课堂笔记和期末复习整理版本 · v2」整理。',{exact:true}).waitFor();
+    assert.ok(await page.evaluate(()=>stormCalls.some(call=>!call.generate&&call.preset?.id==='long'&&call.preset.revision===2)));
+    await versions.selectOption(ordinary);
     await reader.getByText('学习率与更新步长',{exact:true}).waitFor();
     assert.equal(await page.evaluate(()=>window.paid),3);
-    assert.deepEqual(await page.evaluate(()=>stormCalls.filter(call=>call.pages).map(call=>call.pages.map(page=>page.page))),[['0:0','1:8']]);
+    assert.deepEqual(await page.evaluate(()=>stormCalls.filter(call=>call.pages).map(call=>call.pages.map(page=>page.page))),[['0:1','1:8']]);
     const rail=reader.getByRole('navigation',{name:'课件页码'});
     assert.equal(await rail.getByRole('button',{name:/第 2 页.*2 份稿件/}).getAttribute('data-state'),'complete');
     const beforeQuestion=await ppt.boundingBox();
@@ -239,6 +487,8 @@ async function reading() {
     const ask=reader.getByRole('button',{name:'问此页',exact:true});
     await ask.click();
     await assistant.getByText('问 PPT 第 2 页',{exact:true}).waitFor();
+    await assistant.locator('#ai-page-attachment img').waitFor();
+    const preview=await assistant.locator('#ai-page-attachment img').getAttribute('src');
     assert.equal(await ask.getAttribute('aria-expanded'),'true');
     assert.equal(await assistant.evaluate(el=>el.parentNode===el.getRootNode()&&getComputedStyle(el).position==='fixed'),true);
     assert.deepEqual(await ppt.boundingBox(),beforeQuestion);
@@ -265,6 +515,7 @@ async function reading() {
     assert.doesNotMatch(questionText,/第一张课件的原字幕/);
     const questionImages=question.filter(item=>item.type==='input_image');
     assert.equal(questionImages.length,1);
+    assert.equal(questionImages[0].image_url,preview);
     const pixel=await page.evaluate(async source=>{
       const image=new Image();
       image.src=source;
@@ -281,9 +532,7 @@ async function reading() {
     assert.equal(await ask.getAttribute('aria-expanded'),'false');
     await reader.getByRole('button',{name:'原字幕',exact:true}).click();
     await reader.getByText('第一张课件的原字幕。',{exact:true}).waitFor();
-    await reader.getByRole('button',{name:'翻译设置',exact:true}).click();
-    await ui.locator('#direction').selectOption('zh-en');
-    await ui.locator('#settings-close').click();
+    await ui.locator('#direction').selectOption('zh-en',{force:true});
     assert.equal(await page.evaluate(()=>translationBodies.length),0);
     await reader.getByRole('button',{name:'翻译 00:01 的原字幕'}).click();
     await reader.getByText('This is the transcript for the first slide.',{exact:true}).waitFor();
@@ -293,7 +542,8 @@ async function reading() {
     await ask.click();
     await assistant.getByText('问 PPT 第 1 页',{exact:true}).waitFor();
     await assistant.getByText('这是当前页的问答回复。',{exact:true}).waitFor();
-    await reader.getByRole('button',{name:'AI 对话',exact:true}).click();
+    await assistant.getByRole('button',{name:'收起问此页'}).click();
+    await launcher.getByRole('button',{name:'AI 对话',exact:true}).click();
     assert.equal(await assistant.getAttribute('aria-label'),'AI 讲解');
     assert.equal(await ask.getAttribute('aria-expanded'),'false');
     await assistant.getByRole('button',{name:'返回问题列表'}).click();
@@ -303,13 +553,48 @@ async function reading() {
     assert.equal(await reader.isVisible(),true);
     await ask.click();
     await page.setViewportSize({width:390,height:820});
+    const narrowHeader=await header.boundingBox();
+    const exit=await header.getByRole('button',{name:'返回普通回放'}).boundingBox();
+    assert.ok(narrowHeader.height<=45&&exit.x+exit.width<=narrowHeader.x+narrowHeader.width);
+    assert.ok(await course.evaluate(name=>name.scrollWidth>name.clientWidth));
     const compact=await assistant.boundingBox();
     assert.ok(compact.x>=0&&compact.x+compact.width<=390&&compact.y+compact.height<=820);
     await assistant.locator('#ai-question').press('Escape');
     assert.equal(await assistant.isHidden(),true);
     assert.equal(await reader.isVisible(),true);
     await page.setViewportSize({width:1440,height:900});
-    await reader.getByRole('button',{name:'AI 对话',exact:true}).click();
+    await reader.getByRole('button',{name:'下一页'}).click();
+    await reader.getByRole('button',{name:'AI 整理稿',exact:true}).click();
+    await versions.selectOption({label:'复习稿 · v1'});
+    const askParagraph=reader.getByRole('button',{name:'问讲稿第 1 段'});
+    await askParagraph.waitFor();
+    await reader.locator('.storm-note-copy li').last().evaluate(line=>{
+      const range=document.createRange();
+      range.selectNodeContents(line);
+      const selection=line.getRootNode().getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    await askParagraph.click();
+    await assistant.getByText('问 PPT 第 2 页 · 讲稿第 1 段',{exact:true}).waitFor();
+    await assistant.getByRole('button',{name:'讲解选中文字'}).waitFor();
+    await assistant.locator('#ai-page-attachment img').waitFor();
+    await assistant.locator('#ai-question').fill('为什么学习率过大有问题？');
+    await assistant.locator('#ai-send').click();
+    await page.waitForFunction(()=>questionBodies.length===2);
+    const paragraphQuestion=await page.evaluate(()=>questionBodies[1].input.findLast(turn=>turn.role==='user').content);
+    const paragraphText=paragraphQuestion.find(item=>item.type==='input_text').text;
+    assert.match(await page.evaluate(()=>questionBodies[1].input[0].content),/按复习顺序梳理/);
+    assert.match(paragraphText,/优先回答的选中文字】\n步长太大可能跳过最优点。/);
+    assert.match(paragraphText,/第 1 段[\s\S]*步长太大[\s\S]*第二张课件讨论学习率/);
+    assert.equal(paragraphQuestion.find(item=>item.type==='input_image').image_url,preview);
+    await ui.locator('#ai-learning[aria-busy=false]').waitFor();
+    await assistant.getByRole('button',{name:'收起问此页'}).click();
+    assert.equal(await askParagraph.getAttribute('aria-expanded'),'false');
+    await launcher.getByRole('button',{name:'历史对话'}).click();
+    await ui.locator('#ai-questions').waitFor();
+    await page.keyboard.press('Escape');
+    await launcher.getByRole('button',{name:'AI 对话',exact:true}).click();
     await reader.getByRole('button',{name:'返回普通回放'}).click();
     assert.equal(await reader.isHidden(),true);
     assert.equal(await assistant.isHidden(),true);
@@ -345,6 +630,7 @@ async function automaticSync(){
     const page=await context.newPage(),errors=[];
     page.on('pageerror',error=>errors.push(error.message));
     await page.goto(replay);
+    await page.addScriptTag({path:require.resolve('./ppt-viewport.js')});
     await page.addScriptTag({path:require.resolve('./storm-reading.js')});
     const tone=Array.from(pcm);
     const actual=await page.evaluate(async bytes=>{
@@ -388,13 +674,14 @@ async function automaticSync(){
       }
       window.GM_xmlhttpRequest=options=>{
         const path=new URL(options.url).pathname;
-        queueMicrotask(()=>{
+        queueMicrotask(async()=>{
           let data={},responseHeaders='';
           if(path.endsWith('/v1/me'))data={permissions:{speech:true},usage:{request_limit:10}};
           if(path.endsWith('/v1/speech/submit')){
             const started=window.syncSamples.at(-1);
             const segment=segments.find(row=>Math.abs(row.time-started)<20);
             window.syncSubmissions.push(JSON.parse(options.data).audio.format);
+            if(window.syncSubmissions.length===1)await new Promise(resolve=>{window.continueRecognition=resolve;});
             responseHeaders='x-api-status-code: 20000000';
             data={result:{utterances:[{text:segment.offset===null?'an unrelated newspaper article has been read out instead of the expected classroom speech':segment.text,
               start_time:segment.offset===null?500:Math.round((segment.time+segment.offset-started)*1000)}]}};
@@ -413,11 +700,20 @@ async function automaticSync(){
     await page.addScriptTag({content:script});
     await openReading(page);
     const reader=page.locator('#storm-reader');
-    await reader.getByText('字幕同步 · 00:10 正在读取音轨',{exact:true}).waitFor();
+    const syncStatus=reader.locator('[data-storm=sync]');
+    await reader.locator('.storm-head').getByText('取音 1/4',{exact:true}).waitFor();
+    assert.equal(await reader.locator('.storm-text [data-storm=sync]').count(),0);
+    assert.equal(await syncStatus.getAttribute('data-phase'),'running');
+    assert.equal(await syncStatus.evaluate(details=>details.open),false);
     await page.waitForFunction(()=>typeof window.continueSyncFixture==='function');
     await page.evaluate(()=>window.continueSyncFixture());
-    await reader.getByText('字幕同步 · 已应用 3 / 4 段',{exact:true}).waitFor();
+    await reader.getByText('识别 1/4',{exact:true}).waitFor();
+    await page.waitForFunction(()=>typeof window.continueRecognition==='function');
+    await page.evaluate(()=>window.continueRecognition());
+    await reader.getByText('已校准 3/4',{exact:true}).waitFor();
     await reader.locator('[data-storm=sync] summary').click();
+    await reader.getByText('课程校准 · 已校准 3 段，1 段待重试',{exact:true}).waitFor();
+    await reader.getByText(/本页从 .*开始，已分配 \d+ 条原字幕/).waitFor();
     for(const row of ['00:10 · 已应用偏移 +2 秒','20:12 · 已应用偏移 +5 秒','40:09 · 已应用偏移 +4 秒','60:10 · 未找到可靠匹配'])
       await reader.getByText(row,{exact:true}).waitFor();
     assert.deepEqual(await page.evaluate(()=>syncSaved().map(row=>row.offset)),[2,5,4]);
@@ -425,8 +721,26 @@ async function automaticSync(){
     assert.equal(await page.locator('#mainVideo').evaluate(video=>video.currentTime),0);
     await reader.getByRole('button',{name:'返回普通回放'}).click();
     await openReading(page);
-    await reader.getByText('字幕同步 · 已应用 3 / 4 段',{exact:true}).waitFor();
+    await reader.getByText('已校准 3/4',{exact:true}).waitFor();
     assert.equal(await page.evaluate(()=>syncSubmissions.length),5,'reopening only retries the unresolved period');
+    await page.evaluate(async()=>{
+      const player=document.getElementById('mainVideo');
+      const source=URL.createObjectURL(await (await fetch('/fixture-media.mp4')).blob());
+      const loaded=new Promise(resolve=>player.addEventListener('loadedmetadata',resolve,{once:true}));
+      player.src=source;
+      await loaded;
+      player.currentTime=9;
+    });
+    await reader.getByText('音轨待检查',{exact:true}).waitFor();
+    if(!await reader.locator('[data-storm=sync]').evaluate(details=>details.open))
+      await reader.locator('[data-storm=sync] summary').click();
+    const playback=reader.getByRole('button',{name:'返回回放并校准当前进度'});
+    await playback.click();
+    await reader.waitFor({state:'hidden'});
+    await page.waitForFunction(()=>window.syncSubmissions.length>5,null,{timeout:38000});
+    assert.equal(await page.evaluate(()=>syncSamples.length),5,'the fallback must sample the visible player instead of opening a second video');
+    const syncButton=page.locator('#sync-toggle');
+    if(await syncButton.getAttribute('aria-busy')==='true')await syncButton.click();
     assert.deepEqual(errors,[]);
   }finally{await browser.close();}
 }
@@ -443,7 +757,17 @@ async function timetable(){
     ]});
     const worker=context.serviceWorkers()[0]||await context.waitForEvent('serviceworker');
     await worker.evaluate(()=>chrome.storage.local.set({'gateway-guide-no-remind-v2':true}));
-    await serve(context);
+    let unlockFirstReplay, firstReplayRequested;
+    const firstReplayRequest=new Promise(resolve=>{firstReplayRequested=resolve;});
+    const firstReplayGate=new Promise(resolve=>{unlockFirstReplay=resolve;});
+    let awaitingFirstReplay=true;
+    await serve(context,async url=>{
+      if(awaitingFirstReplay&&url.searchParams.has('fixture_long')){
+        awaitingFirstReplay=false;
+        firstReplayRequested();
+        await firstReplayGate;
+      }
+    });
     const tab=await context.newPage();
     const errors=[];
     tab.on('pageerror',error=>errors.push(error.message));
@@ -455,19 +779,21 @@ async function timetable(){
       throw error;
     }
     assert.equal(await tab.getByRole('button',{name:'暴风吸入'}).count(),2);
-    const next=context.waitForEvent('page');
+    const next=context.waitForEvent('page',{predicate:page=>page.url().includes('fixture_long=1')});
     await tab.getByRole('button',{name:'暴风吸入'}).first().click();
-    const opened=await next;
-    opened.setDefaultTimeout(12000);
-    await opened.locator('#storm-reader').waitFor({timeout:12000});
-    await opened.locator('#storm-reader').getByText('第一张课件的原字幕。',{exact:true}).waitFor();
+    await Promise.race([firstReplayRequest,next]);
     await tab.bringToFront();
-    const secondPage=context.waitForEvent('page',{timeout:5000});
+    const secondPage=context.waitForEvent('page',{predicate:page=>page.url().includes('fixture_second=1'),timeout:5000});
     await tab.getByRole('button',{name:'暴风吸入'}).nth(1).click();
     const second=await secondPage;
     await second.bringToFront();
     await second.waitForURL(/fixture_second=1/);
     await second.locator('#zy-storm-entry-loading').waitFor();
+    unlockFirstReplay();
+    const opened=await next;
+    opened.setDefaultTimeout(12000);
+    await opened.locator('#storm-reader').waitFor({timeout:12000});
+    await opened.locator('#storm-reader').getByText('第一张课件的原字幕。',{exact:true}).waitFor();
     await second.evaluate(()=>{
       const template=document.querySelector('#delayed-video');
       template.replaceWith(template.content);
@@ -475,56 +801,89 @@ async function timetable(){
     await second.locator('#storm-reader').waitFor({timeout:12000});
     await second.locator('#zy-storm-entry-loading').waitFor({state:'detached'});
     await second.close();
-    await opened.evaluate(()=>{
-      const video=document.getElementById('mainVideo');
-      window.schoolSeek=[];
-      video.parentElement.__vue__={$refs:{player:{$el:video.parentElement,setPlayerPlayTime(time){
-        window.schoolSeek.push(time);
-        if(window.schoolSeek.length!==1)return;
-        const replacement=video.cloneNode(false);
-        video.remove();
-        setTimeout(()=>this.$el.prepend(replacement),400);
-      }}}};
-    });
-    await opened.locator('#storm-reader').getByRole('button',{name:'下一页'}).click();
-    await opened.locator('#storm-reader').getByRole('button',{name:/回看本页视频/}).click();
-    await waitForSeek(opened);
-    assert.ok(await opened.evaluate(()=>window.schoolSeek.includes(8)));
-    await opened.locator('#storm-reader').getByRole('button',{name:'收起视频'}).waitFor();
     const reader=opened.locator('#storm-reader');
-    await reader.getByRole('button',{name:'收起视频'}).click();
     const rail=reader.getByRole('navigation',{name:'课件页码'});
     const currentPage=rail.locator('[aria-current=page]');
-    assert.equal(await rail.getByRole('button').count(),36);
-    const lastVisible=await rail.evaluate(element=>[...element.children].findLastIndex(button=>
-      button.getBoundingClientRect().bottom<=element.getBoundingClientRect().top+element.clientTop+element.clientHeight
-    ));
-    assert.ok(lastVisible>1&&lastVisible<35);
-    await rail.locator('[data-page-index="'+lastVisible+'"]').click();
-    await reader.locator('[data-storm=course]').hover();
-    await reader.locator('[data-storm=previews]').waitFor({state:'hidden'});
-    await reader.locator('[data-storm=ppt]').hover();
-    await opened.mouse.wheel(0,420);
-    const nextNumber=String(lastVisible+2).padStart(2,'0');
-    await reader.getByAltText('PPT 第 '+(lastVisible+2)+' 页').waitFor();
-    assert.equal(await currentPage.textContent(),nextNumber);
-    assert.ok(await rail.evaluate(element=>element.scrollTop>0));
-    assert.ok(await currentPage.evaluate(button=>button.getBoundingClientRect().bottom<=button.parentElement.getBoundingClientRect().bottom));
-    assert.equal(await currentPage.evaluate(button=>getComputedStyle(button).fontWeight),'700');
-    await rail.evaluate(element=>{element.scrollTop=element.scrollHeight;});
-    assert.equal(await currentPage.textContent(),nextNumber);
-    await reader.getByRole('button',{name:'上一页'}).click();
-    assert.equal(await currentPage.textContent(),String(lastVisible+1).padStart(2,'0'));
-    assert.ok(await currentPage.evaluate(button=>button.getBoundingClientRect().top>=button.parentElement.getBoundingClientRect().top));
-    await rail.locator('[data-page-index="35"]').click();
-    assert.equal(await currentPage.textContent(),'36');
-    await opened.setViewportSize({width:390,height:820});
-    await opened.waitForFunction(()=>{
+    const waitForCenteredPage=(number,horizontal=false)=>opened.waitForFunction(({number,horizontal})=>{
       const rail=document.querySelector('#zy-subtitle-host').shadowRoot.querySelector('[data-storm=index]');
       const current=rail.querySelector('[aria-current=page]');
+      if(current?.textContent!==String(number).padStart(2,'0'))return false;
       const viewport=rail.getBoundingClientRect(), button=current.getBoundingClientRect();
-      return current.textContent==='36'&&rail.scrollLeft>0&&button.left>=viewport.left&&button.right<=viewport.right;
+      const railCenter=horizontal?viewport.left+rail.clientLeft+rail.clientWidth/2:viewport.top+rail.clientTop+rail.clientHeight/2;
+      const pageCenter=horizontal?button.left+button.width/2:button.top+button.height/2;
+      return Math.abs(railCenter-pageCenter)<=1;
+    },{number,horizontal});
+    assert.equal(await rail.getByRole('button').count(),36);
+    await rail.getByRole('button',{name:'第 1 页',exact:true}).click();
+    await waitForCenteredPage(1);
+    await rail.getByRole('button',{name:'第 18 页',exact:true}).click();
+    await waitForCenteredPage(18);
+    await reader.locator('[data-storm=course]').hover();
+    await reader.locator('[data-storm=previews]').waitFor({state:'hidden'});
+    const slide=reader.locator('[data-storm=ppt]');
+    await slide.hover();
+    await opened.mouse.wheel(0,100);
+    await reader.getByAltText('PPT 第 19 页').waitFor();
+    await waitForCenteredPage(19);
+    assert.equal(await currentPage.evaluate(button=>getComputedStyle(button).fontWeight),'700');
+    await rail.hover();
+    await opened.mouse.wheel(0,700);
+    await opened.waitForFunction(()=>{
+      const rail=document.querySelector('#zy-subtitle-host').shadowRoot.querySelector('[data-storm=index]');
+      return rail.querySelector('[aria-current=page]').getBoundingClientRect().bottom<rail.getBoundingClientRect().top;
     });
+    await reader.locator('[data-storm=course]').hover();
+    await reader.locator('[data-storm=previews]').waitFor({state:'hidden'});
+    await reader.getByAltText('PPT 第 19 页').waitFor();
+    await slide.hover();
+    await opened.mouse.wheel(0,100);
+    await reader.getByAltText('PPT 第 20 页').waitFor();
+    await waitForCenteredPage(20);
+    await reader.getByRole('button',{name:'上一页'}).click();
+    await waitForCenteredPage(19);
+    await slide.hover();
+    await opened.mouse.wheel(0,600);
+    await reader.getByAltText('PPT 第 25 页').waitFor();
+    await waitForCenteredPage(25);
+
+    const wheelBurst=(distances,deltaMode=0)=>slide.evaluate((element,{distances,deltaMode})=>{
+      for(const deltaY of distances)element.dispatchEvent(new WheelEvent('wheel',{deltaY,deltaMode,cancelable:true}));
+    },{distances,deltaMode});
+    await wheelBurst([-56,24,28,21,27]);
+    await waitForCenteredPage(26);
+    await wheelBurst([100,100,100]);
+    await waitForCenteredPage(29);
+    await opened.mouse.wheel(0,-350);
+    await reader.getByAltText('PPT 第 26 页').waitFor();
+    await waitForCenteredPage(26);
+    await wheelBurst([3],1);
+    await waitForCenteredPage(27);
+    await wheelBurst([1],2);
+    await waitForCenteredPage(28);
+    await opened.mouse.wheel(0,2400);
+    await waitForCenteredPage(36);
+    await opened.setViewportSize({width:390,height:820});
+    await waitForCenteredPage(36,true);
+    await opened.reload();
+    await reader.getByAltText('PPT 第 36 页').waitFor();
+    await waitForCenteredPage(36,true);
+    const newReplayPage=context.waitForEvent('page');
+    await reader.getByRole('link',{name:'观看老师的视频（新标签页）'}).click();
+    const newReplay=await newReplayPage;
+    await newReplay.locator('header #storm-open').waitFor();
+    assert.equal(await newReplay.locator('#storm-reader').isHidden(),true);
+    assert.equal(newReplay.url(),opened.url());
+    await openReading(newReplay);
+    const newReader=newReplay.locator('#storm-reader');
+    await newReader.getByAltText('PPT 第 36 页').waitFor();
+    await newReader.getByRole('button',{name:'上一页'}).click();
+    await newReader.getByRole('button',{name:'返回普通回放'}).click();
+    await newReplay.reload();
+    await newReplay.locator('header #storm-open').waitFor();
+    assert.equal(await newReader.isHidden(),true);
+    await openReading(newReplay);
+    await newReader.getByAltText('PPT 第 35 页').waitFor();
+    await newReplay.close();
     const normal=context.waitForEvent('page');
     await tab.locator('.class_opt').first().locator('.course_status').click();
     const normalTab=await normal;
@@ -536,6 +895,8 @@ async function timetable(){
     assert.ok(ppt&&fullscreen&&Math.abs(ppt.y-fullscreen.y)<1&&ppt.x+ppt.width<=fullscreen.x,'PPT and fullscreen share the same row');
     assert.equal(await normalTab.locator('#storm-reader').isHidden(),true);
     assert.equal(await normalTab.locator('#zy-storm-entry-loading').count(),0);
+    await normalTab.locator('header #storm-open').waitFor();
+    assert.equal(await normalTab.locator('#settings-layout-panel #storm-open').count(),0);
     await openReading(normalTab);
     await normalTab.locator('#storm-reader').waitFor();
     assert.ok(await normalTab.locator('#settings-dialog').isHidden());
@@ -558,6 +919,12 @@ async function timetable(){
   assert.equal(grouped.unassigned[0].text,'片头');
   if(process.argv.includes('--extension'))await timetable();
   if(process.argv.includes('--sync'))await automaticSync();
-  else await reading();
+  else{
+    await reading();
+    if(!process.argv.includes('--extension')){
+      await readerState();
+      await readerNotePrefetch();
+    }
+  }
   console.log('Storm reading checks passed.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

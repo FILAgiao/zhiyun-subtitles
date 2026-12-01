@@ -114,7 +114,22 @@
     return {model:s.model,stream:true,store:false,max_output_tokens:2200,...(s.model.startsWith('doubao-seed-2-')?{reasoning:{effort:'minimal'}}:{}),input:[{role:'system',content:instruction},...trimHistory(history),{role:'user',content}],...(s.webSearch?{tools:[{type:'web_search',max_keyword:3}]}:{})};
   }
   // Build Markdown with DOM nodes only: model HTML is always inert text.
-  function renderMarkdown(doc,container,text,{renderDiagrams=true,fitDiagrams=false}={}) {
+  function readingParagraphs(text){
+    if(text.length<125||['$', '\x60', '[', '\\'].some(mark=>text.includes(mark)))return [text];
+    const sentences=text.match(/[^。！？]+[。！？]*|[。！？]+/g)||[];
+    const paragraphs=[];
+    let part='';
+    for(const sentence of sentences){
+      part+=sentence;
+      if(part.length>=60&&(part.match(/\*/g)?.length||0)%2===0){
+        paragraphs.push(part.trim());
+        part='';
+      }
+    }
+    if(part.trim())paragraphs.push(part.trim());
+    return paragraphs.length?paragraphs:[text];
+  }
+  function renderMarkdown(doc,container,text,{renderDiagrams=true,fitDiagrams=false,splitParagraphs=false}={}) {
     container.replaceChildren();container.classList.add('ai-markdown');
     const diagrams=[];
     const el=(tag,value)=>{const n=doc.createElement(tag);if(value!==undefined)n.textContent=value;return n;};
@@ -124,7 +139,7 @@
         if(v.startsWith('$')||v.startsWith('\\(')){n=el('span');const display=v.startsWith('$$'),tex=v.startsWith('\\(')?v.slice(2,-2):v.slice(display?2:1,display?-2:-1);if(globalThis.ZYMath)globalThis.ZYMath.render(n,tex,display);else n.textContent=v;}else if(v.startsWith('`'))n=el('code',v.slice(1,-1));else if(v.startsWith('**')){n=el('strong');inline(n,v.slice(2,-2));}else if(v.startsWith('*')){n=el('em');inline(n,v.slice(1,-1));}else{const parts=v.match(/^\[([^\]]+)\]\((.+)\)$/);try{const u=new URL(parts[2]);if(!['http:','https:'].includes(u.protocol))throw Error();n=el('a',parts[1]);n.href=u.href;n.target='_blank';n.rel='noopener noreferrer';}catch(_){n=el('span',v);}}parent.append(n);pos=m.index+v.length;
       }parent.append(doc.createTextNode(value.slice(pos)));
     }
-    const lines=String(text).split('\n');let i=0;
+    const lines=String(text).split(/\r?\n/);let i=0;
     while(i<lines.length){const line=lines[i];if(!line.trim()){i++;continue;}
       if(/^\s*```/.test(line)){
         const language=line.trim().slice(3).trim(),code=[];
@@ -160,7 +175,8 @@
       if(i+1<lines.length&&line.includes('|')&&/^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[i+1])){const table=el('table'),head=el('thead'),body=el('tbody');const cells=v=>v.trim().replace(/^\||\|$/g,'').split('|');const row=(v,tag)=>{const r=el('tr');for(const c of cells(v)){const n=el(tag);inline(n,c.trim());r.append(n);}return r;};head.append(row(line,'th'));i+=2;while(i<lines.length&&lines[i].includes('|')&&lines[i].trim())body.append(row(lines[i++],'td'));table.append(head,body);const wrap=el('div');wrap.className='ai-table';wrap.append(table);container.append(wrap);continue;}
       const list=line.match(/^\s*(?:([-+*])|(\d+)[.)])\s+(.+)$/);if(list){const ordered=!!list[2],n=el(ordered?'ol':'ul');if(ordered)n.start=Number(list[2]);while(i<lines.length){const m=lines[i].match(/^\s*(?:([-+*])|(\d+)[.)])\s+(.+)$/);if(!m||!!m[2]!==ordered)break;const li=el('li');inline(li,m[3]);n.append(li);i++;}container.append(n);continue;}
       if(/^>\s?/.test(line)){const n=el('blockquote');inline(n,line.replace(/^>\s?/,''));container.append(n);i++;continue;}
-      const n=el('p');inline(n,line);container.append(n);i++;
+      for(const part of splitParagraphs?readingParagraphs(line):[line]){const n=el('p');inline(n,part);container.append(n);}
+      i++;
     }
     return Promise.all(diagrams);
   }
@@ -395,6 +411,13 @@
     style.textContent+=':host([data-ai-workspace]) #panel,:host([data-ai-workspace]) #compact,:host([data-ai-workspace]) #compact-launcher{display:none!important}';
     style.textContent+='#ai-learning>.ai-thread{position:relative;display:flex;flex-direction:column;flex:1;min-height:64px;overflow:hidden}#ai-jump-latest{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);white-space:nowrap;font-size:12px}#ai-jump-latest[hidden]{display:none!important}';
     style.textContent+=(globalThis.ZYWarmTheme?.css||'');shadow.append(panel);globalThis.ZYAppearance?.attach(shadow);const resume=make('button',{id:'ai-resume',text:'✦ 继续对话',type:'button'});resume.hidden=true;shadow.append(resume);const $=id=>panel.querySelector('#'+id);
+    const pageAttachment=make('div',{id:'ai-page-attachment',role:'status'});
+    const pagePreview=make('img',{alt:'当前绑定的 PPT'});
+    const pageAttachmentLabel=make('span');
+    pagePreview.hidden=true;pageAttachment.hidden=true;
+    pageAttachment.append(pagePreview,pageAttachmentLabel);
+    $('ai-attachment').before(pageAttachment);
+    style.textContent+='#ai-page-attachment{display:flex;align-items:center;gap:8px;margin-bottom:7px;color:var(--zy-muted,#527067);font-size:12px}#ai-page-attachment img{width:72px;height:42px;object-fit:contain;border:1px solid #dce6f1;border-radius:5px}#ai-page-attachment[hidden],#ai-page-attachment img[hidden]{display:none!important}#ai-learning:has(#ai-attachment:not([hidden])) #ai-page-attachment{display:none}';
     // Move the collapsed conversation entry away from page controls.
     const resumePositionKey='ai-resume-position-v1',savedResumePosition=getValue(resumePositionKey,null);
     let resumePosition=savedResumePosition&&Number.isFinite(savedResumePosition.x)&&Number.isFinite(savedResumePosition.y)?{x:savedResumePosition.x,y:savedResumePosition.y}:null;
@@ -454,7 +477,22 @@
     listen(win,'resize',()=>{clampFloating(panel);clampFloating(questions);clampResume();});
     listen(doc,'fullscreenchange',()=>{clampFloating(panel);clampFloating(questions);clampResume();});
     const modeInfo=id=>modeFor(settings,id);
-    function refreshModes(){$('ai-mode').replaceChildren();for(const id of settings.modeOrder)$('ai-mode').append(make('option',{value:id,text:modeInfo(id).label}));$('ai-mode').value=settings.mode;}
+    function pagePromptMode(){
+      if(pageQuestion?.prompt){
+        const {scope,id,revision}=pageQuestion.prompt;
+        return settings.catalog?.find(item=>item.id===id&&item.scope===scope&&item.revision===revision)?.id||'';
+      }
+      if(pageQuestion?.mode)return settings.modeOrder.includes(pageQuestion.mode)?pageQuestion.mode:'';
+      return settings.mode;
+    }
+    function refreshModes(){
+      const select=$('ai-mode');
+      select.replaceChildren();
+      const selected=pagePromptMode();
+      if(!selected)select.append(make('option',{value:'',text:'正在读取所用提示词或已更新'}));
+      for(const id of settings.modeOrder)select.append(make('option',{value:id,text:modeInfo(id).label}));
+      select.value=selected;
+    }
     refreshModes();
     function status(message){$('ai-status').textContent=message;}
     function badge(){$('ai-context-badge').textContent=settings.followSlides?'已记住最近 '+recentSlides.length+' 页 · 下次提问时一起看':'';$('ai-context-badge').hidden=!settings.followSlides||!slideContextEnabled;}
@@ -548,7 +586,7 @@
       open();
       return true;
     }
-    function openPageQuestion({slide,context,hasCaptions,onClose}){
+    function openPageQuestion({slide,context,hasCaptions,paragraph,excerpt,prompt,onClose}){
       if(destroyed||!slide||!ensureAccess())return false;
       if(controller||sendPreparing){status('当前问答仍在进行，完成后可切换提问页。');return false;}
       if(conversationOrigin&&conversationOrigin!==String(getCourseId())){
@@ -557,24 +595,47 @@
         $('ai-question').value=draft;
       }
       const originalAttachment=pageQuestion?.originalAttachment||{image:pendingImage,label:pendingSlideLabel,reference:pendingPpt};
-      pageQuestion={slide,context,hasCaptions,onClose,originalAttachment};
+      pageQuestion?.preview.abort();
+      pageQuestion?.onClose?.(false);
+      const preview=new AbortController();
+      const bound={slide,context,hasCaptions,paragraph,excerpt,prompt,onClose,originalAttachment,preview};
+      pageQuestion=bound;
       if(pendingImage)attach(null);
       panel.dataset.pageQuestion='true';
-      panel.setAttribute('aria-label','问此页');
-      dragHead.querySelector('strong').textContent='问 PPT 第 '+(slide.index+1)+' 页';
+      panel.setAttribute('aria-label',paragraph?'问这段讲稿':'问此页');
+      const pageName='PPT 第 '+(slide.index+1)+' 页';
+      dragHead.querySelector('strong').textContent='问 '+pageName+(paragraph?' · 讲稿第 '+paragraph+' 段':'');
+      $('ai-slide-action').textContent=excerpt?'讲解选中文字':paragraph?'讲解这段':'讲解本页 PPT';
       $('ai-close').setAttribute('aria-label','收起问此页');
+      pageAttachment.hidden=false;
+      pagePreview.hidden=true;pagePreview.removeAttribute('src');
+      pageAttachmentLabel.textContent=pageName+' · 正在读取图片';
       open();
-      status('PPT 第 '+(slide.index+1)+' 页'+(hasCaptions?' · 带本页原字幕':' · 带本页课件'));
+      if(prompt)void syncPrompts();
+      status(excerpt?'提问将优先引用选中的讲稿文字。':paragraph?'提问将引用这段讲稿。':'');
+      void slideImage(slide,preview.signal).then(src=>{
+        if(pageQuestion!==bound||preview.signal.aborted)return;
+        bound.image=src;
+        pagePreview.src=src;pagePreview.alt=pageName;pagePreview.hidden=false;
+        pageAttachmentLabel.textContent=pageName+' · 随问题发送';
+        fitQuestion();
+      }).catch(()=>{
+        if(pageQuestion===bound&&!preview.signal.aborted)pageAttachmentLabel.textContent=pageName+' · 图片暂不可读，发送时重试';
+      });
       return true;
     }
     function endPageQuestion(restoreFocus=false){
       if(!pageQuestion)return;
-      const {onClose,originalAttachment}=pageQuestion;
+      const {onClose,originalAttachment,preview}=pageQuestion;
       pageQuestion=null;
+      preview.abort();
+      pageAttachment.hidden=true;pagePreview.hidden=true;pagePreview.removeAttribute('src');
       activeImageDismiss?.();
       delete panel.dataset.pageQuestion;
+      refreshModes();
       panel.setAttribute('aria-label','AI 讲解');
       dragHead.querySelector('strong').textContent='✦ AI 讲解';
+      $('ai-slide-action').textContent='讲解本页 PPT';
       $('ai-close').setAttribute('aria-label','收起 AI 讲解');
       if(!pendingImage&&originalAttachment.image){
         attach(originalAttachment.image,originalAttachment.label,originalAttachment.reference);
@@ -750,11 +811,13 @@
         if(!ready){status(promptMessage);return;}
       }
       if(before!==requestSerial||!ensureAccess()||controller||destroyed)return;
+      const chosenMode=boundPage?pagePromptMode():settings.mode;
+      if(!chosenMode){status('讲稿提示词已变更或停用，请先选择本次提问的讲解方式。');return;}
       question=String(question||'').trim();if(!question && !image && !pendingImage)return;if(controller)return;if(fresh||image){clear();conversationSource=source==='文字提问'?'截图提问':source;}
-      if(boundPage&&!conversationId&&!history.length)conversationSource='问此页';
+      if(boundPage&&!conversationId&&!history.length)conversationSource=boundPage.paragraph?'问这段讲稿':'问此页';
       open();const currentKey=String(getApiKey()||'');if(!currentKey.trim()){status('请先登录账号，解锁 AI 讲解与截图问答。');onRequireLogin();return;}
       controller=new AbortController();const ownController=controller,signal=controller.signal,serial=++requestSerial;
-      const chosenSettings=settingsOf(settings),currentImage=slide?null:(image||pendingImage),currentSlide=slide||getSlide();
+      const chosenSettings=settingsOf({...settings,mode:chosenMode}),currentImage=slide?null:(image||pendingImage),currentSlide=slide||getSlide();
       const attachedSlideLabel=currentImage&&!image?pendingSlideLabel:'';
       const explicitPpt=slide?options.getPptReference?.(slide):currentImage&&!image?pendingPpt:null;
       const priorPpt=!slide&&!currentImage?history.findLast(turn=>turn.image||turn.pptReference)?.pptReference:null;
@@ -768,7 +831,7 @@
         if(slide && !boundPage && settings.followSlides && slideContextEnabled && !currentImage){for(const s of recentSlides.filter(s=>s.url!==currentSlide?.url).slice(-1)){try{images.push(await slideImage(s,signal));labels.push(slideLabel(s));}catch(e){if(e.name==='AbortError')throw e;warning='上一页图片未读取，已使用其余课程上下文。';}}}
         if(currentImage){images.push(currentImage);labels.push(attachedSlideLabel||'用户选择的课程区域');}
         else if(currentSlide && slide){
-          try{images.push(await slideImage(currentSlide,signal));labels.push(slideLabel(currentSlide));}
+          try{images.push(boundPage?.image||await slideImage(currentSlide,signal));labels.push(slideLabel(currentSlide));}
           catch(error){if(!boundPage||error.name==='AbortError')throw error;warning='原图未读取，已使用本页文字资料。';}
         }
         const pptRef=explicitPpt||priorPpt;
@@ -806,7 +869,7 @@
       if(destroyed||before!==requestSerial)return;
       slideContextEnabled=settings.followSlides;
       if(!slide){open();status('请先打开本课程的 PPT，再点击讲解本页。');return;}
-      await send('请讲解当前这页 PPT。',{slide});
+      await send(pageQuestion?.excerpt?'请讲解选中的这段文字。':pageQuestion?.paragraph?'请讲解这段整理稿。':'请讲解当前这页 PPT。',{slide});
     }
     async function addSlideToConversation(){
       if(destroyed||controller||sendPreparing||!ensureAccess())return;
@@ -850,7 +913,7 @@
     async function withCaptureHidden(signal,read){
       // The classroom host also owns the PPT and subtitles. Hide only assistant controls.
       if(captureHideCount++===0){
-        captureHiddenElements=[...shadow.querySelectorAll('#panel,#compact,#compact-launcher,#settings-dialog,#web-launcher,#web-settings-dialog,#ai-learning,#ai-resume,#ai-questions,#ai-selection-menu,#ai-image-viewer,#ai-crop,#ai-capture-session,#ai-card-export-status,#gateway-guide,#transcript,#video-edit-box,#caption-edit-box,#fullscreen-notice')].map(el=>[el,el.getAttribute('data-zy-capture-hidden')]);
+        captureHiddenElements=[...shadow.querySelectorAll('#panel,#compact,#compact-launcher,#settings-dialog,#web-launcher,#storm-launcher,#web-settings-dialog,#ai-learning,#ai-resume,#ai-questions,#ai-selection-menu,#ai-image-viewer,#ai-crop,#ai-capture-session,#ai-card-export-status,#gateway-guide,#transcript,#video-edit-box,#caption-edit-box,#fullscreen-notice')].map(el=>[el,el.getAttribute('data-zy-capture-hidden')]);
         for(const [el] of captureHiddenElements)el.setAttribute('data-zy-capture-hidden','');
       }
       try{await capturePaint(signal);if(signal.aborted)throw abortError();return await read();}
@@ -896,6 +959,7 @@
       }
       if(signal.aborted)throw abortError();return canvas.toDataURL('image/jpeg',.9);
     }
+    const minCaptureSize=4;
     function captureViewport(){return {w:win.innerWidth,h:win.innerHeight};}
     async function captureSnapshot(signal,region,directSlide=null){
       let native=globalThis.ZYNativeCapture;
@@ -918,7 +982,12 @@
       const update=e=>{end={x:Math.max(0,Math.min(win.innerWidth,e.clientX)),y:Math.max(0,Math.min(win.innerHeight,e.clientY))};movement=Math.max(movement,Math.abs(end.x-initial.x),Math.abs(end.y-initial.y));Object.assign(selection.style,{left:Math.min(initial.x,end.x)+'px',top:Math.min(initial.y,end.y)+'px',width:Math.abs(end.x-initial.x)+'px',height:Math.abs(end.y-initial.y)+'px'});};
       update({clientX:initial.x,clientY:initial.y});
       try{return await new Promise((resolve,reject)=>{
-        const finish=(error)=>{doc.removeEventListener('mousemove',update,true);doc.removeEventListener('mouseup',up,true);win.removeEventListener('blur',abort);signal.removeEventListener('abort',abort);error?reject(error):resolve(Math.abs(end.x-initial.x)<8||Math.abs(end.y-initial.y)<8?(movement<8?null:{invalid:true}):{start:initial,end,held:false});};
+        const finish=(error)=>{
+          doc.removeEventListener('mousemove',update,true);doc.removeEventListener('mouseup',up,true);win.removeEventListener('blur',abort);signal.removeEventListener('abort',abort);
+          if(error){reject(error);return;}
+          const hasArea=Math.abs(end.x-initial.x)>=minCaptureSize&&Math.abs(end.y-initial.y)>=minCaptureSize;
+          resolve(hasArea?{start:initial,end,held:false}:movement<minCaptureSize?null:{invalid:true});
+        };
         const abort=()=>finish(abortError());
         const up=e=>{if(e.button!==1)return;e.preventDefault();e.stopPropagation();update(e);finish(null);};
         if(signal.aborted){abort();return;}
@@ -978,8 +1047,10 @@
       layer.innerHTML=`
         <div id="ai-crop-stage"><img id="ai-crop-image" alt="当前标签页本地截图"><div id="ai-crop-selection"></div></div>
         <div class="ai-crop-head">
-          <strong>拖框选择 · Esc 取消</strong>
-          <button id="ai-crop-cancel" type="button" aria-label="关闭截图">×</button>
+          <div class="ai-crop-title">
+            <strong>拖框选择 · Esc 取消</strong>
+            <button id="ai-crop-cancel" type="button" aria-label="关闭截图">×</button>
+          </div>
           <div class="ai-crop-actions">
             <select id="ai-crop-conversation" aria-label="截图添加到哪个对话" hidden></select>
             <div class="ai-crop-ai-actions">
@@ -987,17 +1058,19 @@
               <button id="ai-crop-send" disabled>新对话提问</button>
               <button id="ai-crop-translate" disabled title="将圈出的文字或截图选区中的文字翻译成中文">翻译</button>
             </div>
-            <button id="ai-crop-draw" disabled aria-expanded="false" aria-controls="ai-crop-tools" title="可直接在截图上画，点击这里展开圈画工具">圈画</button>
-            <div class="ai-clip-favorite">
-              <button id="ai-crop-save" disabled title="保存截图和批注到自己的账号，不调用 AI">收藏</button>
-              <details id="ai-clip-details" hidden>
-                <summary title="可选：编辑收藏标题和备注">备注</summary>
-                <div class="ai-clip-editor">
-                  <label>标题<input id="ai-clip-title" maxlength="200" aria-label="收藏标题" placeholder="收藏标题"></label>
-                  <label>备注（可选）<textarea id="ai-clip-note" maxlength="4000" aria-label="收藏笔记" placeholder="记下这张截图的重点"></textarea></label>
-                  <small>随截图一起保存，可直接点击收藏。</small>
-                </div>
-              </details>
+            <div class="ai-crop-edit-actions">
+              <button id="ai-crop-draw" disabled aria-expanded="false" aria-controls="ai-crop-tools" title="可直接在截图上画，点击这里展开圈画工具">圈画</button>
+              <div class="ai-clip-favorite">
+                <button id="ai-crop-save" disabled title="保存截图和批注到自己的账号，不调用 AI">收藏</button>
+                <details id="ai-clip-details" hidden>
+                  <summary title="可选：编辑收藏标题和备注">备注</summary>
+                  <div class="ai-clip-editor">
+                    <label>标题<input id="ai-clip-title" maxlength="200" aria-label="收藏标题" placeholder="收藏标题"></label>
+                    <label>备注（可选）<textarea id="ai-clip-note" maxlength="4000" aria-label="收藏笔记" placeholder="记下这张截图的重点"></textarea></label>
+                    <small>随截图一起保存，可直接点击收藏。</small>
+                  </div>
+                </details>
+              </div>
             </div>
           </div>
           <div id="ai-crop-tools" hidden>
@@ -1022,17 +1095,19 @@
       const clipDetails=layer.querySelector('#ai-clip-details'),toolbar=layer.querySelector('.ai-crop-head');
       const clipStyle=make('style');clipStyle.textContent=`
         #ai-crop .ai-crop-head{max-height:calc(100% - 16px);overflow:auto}
-        #ai-crop:not(.ai-crop-preview) .ai-crop-head{padding-top:32px}
-        #ai-crop #ai-crop-cancel{position:absolute;right:8px;top:6px;width:32px;height:32px;padding:0;border:1px solid var(--zy-line,#ddd);border-radius:8px;font:18px/1 sans-serif}
-        #ai-crop.ai-crop-preview .ai-crop-head{box-sizing:border-box;right:auto;bottom:auto;width:min(440px,calc(100% - 16px));pointer-events:auto;display:grid;grid-template-columns:minmax(0,1fr) auto;align-content:start;gap:6px;padding:10px}
-        #ai-crop.ai-crop-preview #ai-crop-cancel{position:static}
-        #ai-crop.ai-crop-preview .ai-crop-actions,#ai-crop-tools,#ai-clip-status{grid-column:1/-1}
-        #ai-crop .ai-crop-actions button,#ai-crop-tools button{min-height:32px;padding:6px 8px;white-space:nowrap}
-        #ai-crop .ai-crop-ai-actions{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);flex:3 1 258px;min-width:0;gap:6px}
-        #ai-crop .ai-crop-ai-actions button{min-width:0;padding-inline:6px;font-size:12px;white-space:normal;overflow-wrap:anywhere}
-        #ai-crop .ai-clip-favorite{display:flex;flex:1 1 90px;align-items:center;gap:4px}
+        #ai-crop .ai-crop-head[hidden],#ai-crop:not(.ai-crop-preview) .ai-crop-actions{display:none}
+        #ai-crop:not(.ai-crop-preview) .ai-crop-head{left:auto;max-width:calc(100% - 32px);padding:8px 10px}
+        #ai-crop .ai-crop-title{display:flex;align-items:center;justify-content:space-between;gap:8px}
+        #ai-crop #ai-crop-cancel{flex:none;width:32px;height:32px;padding:0;border:1px solid var(--zy-line,#ddd);border-radius:8px;font:18px/1 sans-serif}
+        #ai-crop.ai-crop-preview .ai-crop-head{box-sizing:border-box;right:auto;bottom:auto;width:min(336px,calc(100% - 16px));pointer-events:auto;display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:6px;padding:10px}
+        #ai-crop.ai-crop-preview .ai-crop-actions{display:grid;grid-template-columns:minmax(0,1fr)}
+        #ai-crop .ai-crop-actions button,#ai-crop-tools button{min-width:0;min-height:36px;padding:6px 4px;font:inherit;font-size:13px;line-height:1.3;overflow-wrap:anywhere}
+        #ai-crop .ai-crop-ai-actions,#ai-crop .ai-crop-edit-actions{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:6px}
+        #ai-crop .ai-clip-favorite{display:flex;align-items:stretch;gap:4px}
         #ai-crop #ai-crop-save{flex:1}
-        @media(max-width:440px){#ai-crop.ai-crop-preview .ai-crop-ai-actions{flex-basis:100%}}
+        #ai-crop.ai-crop-preview .ai-clip-favorite{gap:0;border:1px solid var(--zy-line,#ddd);border-radius:8px;background:var(--zy-card,#fff);color:var(--zy-text,#233954)}
+        #ai-crop.ai-crop-preview #ai-crop-save{min-height:34px;border:0;border-radius:7px 0 0 7px}
+        #ai-crop.ai-crop-preview #ai-clip-details summary{height:100%;align-content:center;padding:0 8px;border-left:1px solid var(--zy-line,#ddd);border-radius:0 7px 7px 0}
         #ai-crop-tools{display:flex;flex-wrap:wrap;gap:6px}
         #ai-crop #ai-crop-tools[hidden],#ai-crop #ai-crop-conversation,#ai-crop-use[hidden]{display:none!important}
         #ai-clip-details{font-size:12px}
@@ -1045,8 +1120,8 @@
         #ai-clip-note{max-height:90px}
         #ai-clip-status{font-size:12px;margin:0;overflow-wrap:anywhere}
         #ai-clip-status:empty{position:absolute}
-      `;layer.append(clipStyle);
-      draw.onclick=()=>{const tools=layer.querySelector('#ai-crop-tools');tools.hidden=!tools.hidden;draw.setAttribute('aria-expanded',String(!tools.hidden));};
+      `;layer.append(clipStyle);toolbar.hidden=Boolean(gesture)||centered;
+      draw.onclick=()=>{const tools=layer.querySelector('#ai-crop-tools');tools.hidden=!tools.hidden;draw.setAttribute('aria-expanded',String(!tools.hidden));layoutPreview();};
       const toolbarResize=new win.ResizeObserver(layoutPreview);toolbarResize.observe(toolbar);
       const cancel=()=>{img.onload=null;toolbarResize.disconnect();win.removeEventListener('resize',layoutPreview);doc.removeEventListener('fullscreenchange',layoutPreview);layer.remove();doc.removeEventListener('keydown',onKey,true);if(cleanupCapture===cancel)cleanupCapture=null;};cleanupCapture=cancel;
       const onKey=e=>{if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();if(clipDetails.open)clipDetails.open=false;else cancel();}};doc.addEventListener('keydown',onKey,true);
@@ -1056,34 +1131,45 @@
       function layoutPreview(){
         if(!canvas||!rect)return;
         const width=win.innerWidth,height=win.innerHeight;
-        let scale=centered?Math.min(1,(width-48)/canvas.width,Math.max(80,height-200)/canvas.height):Math.min(width/viewport.w,height/viewport.h);
+        const scale=centered?Math.min(1,(width-48)/canvas.width,Math.max(80,height-200)/canvas.height):Math.min(width/viewport.w,height/viewport.h);
         const w=centered?canvas.width*scale:rect.w*scale,h=centered?canvas.height*scale:rect.h*scale;
         const x=centered?(width-w)/2:Math.max(0,Math.min(width-w,rect.x*width/viewport.w)),y=centered?(height-h)/2:Math.max(0,Math.min(height-h,rect.y*height/viewport.h));
         Object.assign(canvas.style,{position:'absolute',left:x+'px',top:y+'px',width:w+'px',height:h+'px',pointerEvents:'auto'});
         const gap=8,edge=8,right=x+w,bottom=y+h;
-        const {width:toolbarWidth,height:toolbarHeight}=toolbar.getBoundingClientRect();
+        const {width:toolbarWidth,height:renderedHeight}=toolbar.getBoundingClientRect();
+        const heightLimit=height-2*edge;
+        const toolbarHeight=Math.min(heightLimit,renderedHeight+Math.max(0,toolbar.scrollHeight-toolbar.clientHeight));
         const maxLeft=width-toolbarWidth-edge,maxTop=height-toolbarHeight-edge;
-        let left=Math.max(edge,Math.min(right-toolbarWidth,maxLeft)),top=bottom+gap;
-        if(top>maxTop){
-          const above=y-toolbarHeight-gap;
-          if(above>=edge)top=above;
-          else{
-            top=Math.max(edge,Math.min(bottom-toolbarHeight,maxTop));
-            if(right+gap<=maxLeft)left=right+gap;
-            else if(x-toolbarWidth-gap>=edge)left=x-toolbarWidth-gap;
+        const below=bottom+gap,above=y-gap;
+        const spaceBelow=height-edge-below,spaceAbove=above-edge;
+        const rightOfCrop=right+gap,leftOfCrop=x-gap-toolbarWidth;
+        const alignedLeft=w<toolbarWidth?x+(w-toolbarWidth)/2:right-toolbarWidth;
+        let left=Math.max(edge,Math.min(alignedLeft,maxLeft)),top=below,maxHeight='';
+        if(spaceBelow<toolbarHeight){
+          if(spaceAbove>=toolbarHeight)top=above-toolbarHeight;
+          else if(rightOfCrop<=maxLeft||leftOfCrop>=edge){
+            left=rightOfCrop<=maxLeft?rightOfCrop:leftOfCrop;
+            top=Math.max(edge,Math.min(y,maxTop));
+          }else{
+            // Leave enough room to scroll the actions in a short viewport.
+            const visibleHeight=Math.min(toolbarHeight,Math.max(96,spaceAbove,spaceBelow));
+            maxHeight=visibleHeight+'px';
+            const preferredTop=spaceBelow>=spaceAbove?below:above-visibleHeight;
+            top=Math.max(edge,Math.min(preferredTop,height-visibleHeight-edge));
           }
         }
-        Object.assign(toolbar.style,{left:left+'px',top:top+'px'});
+        Object.assign(toolbar.style,{left:left+'px',top:top+'px',maxHeight});
         if(clipDetails.open){const editor=clipDetails.querySelector('.ai-clip-editor'),anchor=clipDetails.getBoundingClientRect(),eh=editor.offsetHeight;Object.assign(editor.style,{left:Math.max(8,Math.min(anchor.right-editor.offsetWidth,width-editor.offsetWidth-8))+'px',top:Math.max(8,Math.min(anchor.bottom+eh+8<=height?anchor.bottom+4:anchor.top-eh-4,height-eh-8))+'px'});}
       }
       win.addEventListener('resize',layoutPreview);doc.addEventListener('fullscreenchange',layoutPreview);
       clipDetails.addEventListener('toggle',layoutPreview);layer.addEventListener('pointerdown',e=>{if(clipDetails.open&&!clipDetails.contains(e.target))clipDetails.open=false;});
       const ready=()=>{
-        if(canvas||start||!rect||rect.w<8||rect.h<8||!img.complete||!img.naturalWidth)return;
+        if(canvas||start||!rect||!img.complete||!img.naturalWidth)return;
+        if(!gesture&&(rect.w<minCaptureSize||rect.h<minCaptureSize))return;
         const sx=img.naturalWidth/viewport.w,sy=img.naturalHeight/viewport.h;
         canvas=make('canvas',{id:'ai-crop-preview','aria-label':'截图批注画布'});canvas.width=Math.max(1,Math.round(centered?img.naturalWidth:rect.w*sx));canvas.height=Math.max(1,Math.round(centered?img.naturalHeight:rect.h*sy));
         base=make('canvas');base.width=canvas.width;base.height=canvas.height;base.getContext('2d').drawImage(img,centered?0:rect.x*sx,centered?0:rect.y*sy,centered?img.naturalWidth:rect.w*sx,centered?img.naturalHeight:rect.h*sy,0,0,canvas.width,canvas.height);
-        stage.append(canvas);selection.style.display='none';layer.classList.add('ai-crop-preview');
+        stage.append(canvas);selection.style.display='none';layer.classList.add('ai-crop-preview');toolbar.hidden=false;
         // Leave the live classroom visible. A frozen full-page image and themed
         // glass card must not cover it when sharing ends or fullscreen changes.
         img.style.setProperty('display','none','important');stage.style.pointerEvents='none';
@@ -1338,7 +1424,12 @@
       Object.assign(selectionMenu.style,{left:left+'px',top:top+'px',right:'auto'});
     },true);
     listen(resume,'click',e=>{if(suppressResumeClick&&e.detail!==0){suppressResumeClick=false;e.preventDefault();e.stopPropagation();return;}suppressResumeClick=false;open();});listen($('ai-close'),'click',collapse);listen($('ai-settings-open'),'click',()=>{mountSettings();onOpenSettings('ai');});
-    listen($('ai-mode'),'change',e=>choosePromptMode(e.currentTarget.value));listen($('ai-stop'),'click',()=>{stop();status('已停止本次讲解。');});listen($('ai-clear'),'click',clear);listen($('ai-save-card'),'click',openCardDialog);listen($('ai-remove-image'),'click',()=>attach(null));
+    listen($('ai-mode'),'change',e=>{
+      const mode=e.currentTarget.value;
+      if(!mode)return;
+      if(pageQuestion){pageQuestion.prompt=null;pageQuestion.mode=mode;}
+      else choosePromptMode(mode);
+    });listen($('ai-stop'),'click',()=>{stop();status('已停止本次讲解。');});listen($('ai-clear'),'click',clear);listen($('ai-save-card'),'click',openCardDialog);listen($('ai-remove-image'),'click',()=>attach(null));
     listen($('ai-slide-action'),'click',explainSlide);listen(captureNotice.querySelector('button'),'click',()=>{stop();hideCaptureNotice();cleanupCapture?.();});listen(win,'pagehide',()=>{if(capturePending)stop();cleanupCapture?.();hideCaptureNotice();});listen($('ai-compose'),'submit',e=>{e.preventDefault();send($('ai-question').value);});listen($('ai-question'),'paste',paste);listen(screenshotButton,'click',startCapture);listen(attachSlideButton,'click',addSlideToConversation);
     listen($('ai-question'),'keydown',e=>{e.stopPropagation();if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send(e.currentTarget.value);}});
     for(const [id,fn] of [['ai-open',explainSlide],['slide-explain',explainSlide],['ai-capture',startCapture]])listen(shadow.getElementById(id),'click',fn);
@@ -1418,7 +1509,7 @@
       const video=getCaptureTarget();
       return video?.videoWidth&&video.videoHeight?imageData('',video,signal):Promise.resolve('');
     }
-    return {open,openConversation,openPageQuestion,closeWorkspace,explainSlide,startCapture,capturePage:()=>startCapture(null,true,true),saveKnowledgeCard,notifySlide,mountSettings,send,readSlideImage:slideImage,readClassroomFrame,resetCourse:clear,refreshAccess,close:collapse,switchCourse,getSettings:()=>({...settings}),destroy(){destroyed=true;hideCaptureNotice();captureNotice.remove();captureMask.remove();stop();cleanupCapture?.();endPageQuestion();cleanups.forEach(fn=>fn());panel.remove();resume.remove();questions.remove();shadow.querySelector('#ai-image-viewer')?.remove();shadow.querySelector('#ai-prompt-dialog')?.remove();style.remove();}};
+    return {open,openConversation,showQuestions,openPageQuestion,closeWorkspace,explainSlide,startCapture,capturePage:()=>startCapture(null,true,true),saveKnowledgeCard,notifySlide,mountSettings,send,readSlideImage:slideImage,readClassroomFrame,resetCourse:clear,refreshAccess,close:collapse,switchCourse,getSettings:()=>({...settings}),destroy(){destroyed=true;hideCaptureNotice();captureNotice.remove();captureMask.remove();stop();cleanupCapture?.();endPageQuestion();cleanups.forEach(fn=>fn());panel.remove();resume.remove();questions.remove();shadow.querySelector('#ai-image-viewer')?.remove();shadow.querySelector('#ai-prompt-dialog')?.remove();style.remove();}};
   }
   return {questionTitle,splitLearningReply,renderMarkdown,selectionSentences,get KNOWLEDGE_CARD_QUOTES(){return knowledgeCardQuotes();},DEFAULTS,MODES,cardText,wrapCardText,renderKnowledgeCard,renderKnowledgeCards,settingsOf,makeBody,textOfResponse,requestResponse,trimHistory,wordAt,validImage,mountLearningAssistant};
 });

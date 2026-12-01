@@ -2,7 +2,7 @@
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.ZYGateway=api;})(globalThis,function(){
 'use strict';
 const DEFAULT_ORIGIN='';
-const CLIENT_VERSION='0.20.154';
+const CLIENT_VERSION='0.20.167';
 function clientHeaders(){return {'X-Client-Version':CLIENT_VERSION,'X-Client-Channel':'userscript'};}
 const KEY='gateway-account-v1',APP='zhiyun-subtitles',CLIENT=globalThis.ZY_CLIENT_TYPE||'userscript';
 function baseURL(value){const u=new URL(String(value).trim());if(u.username||u.password||u.search||u.hash||!['/','/gateway','/gateway/'].includes(u.pathname)||(u.protocol!=='https:'&&!(u.protocol==='http:'&&['localhost','127.0.0.1'].includes(u.hostname))))throw Error('请填写 HTTPS 服务地址；本机调试可使用 http://127.0.0.1:8080');return u.origin+(u.pathname==='/'?'':'/gateway');}
@@ -192,9 +192,9 @@ function create({request,getValue,setValue}){
    if(result.state==='complete')queueUsageRefresh();
    return result;
   },
-  async status(id){
+  async status(id,{refreshUsage=true}={}){
    const result=await studyWrite('/v1/storm/status',{id});
-   if(result.state==='complete'||result.state==='failed')queueUsageRefresh();
+   if(refreshUsage&&(result.state==='complete'||result.state==='failed'))queueUsageRefresh();
    return result;
   },
   async grouped(){
@@ -207,9 +207,9 @@ function create({request,getValue,setValue}){
    if(result.results?.some(note=>note.state==='complete'))queueUsageRefresh();
    return result.results;
   },
-  async statuses(ids){
+  async statuses(ids,{refreshUsage=true}={}){
    const result=await studyWrite('/v1/storm/status',{ids});
-   if(result.results?.some(note=>note.state==='complete'||note.state==='failed'))queueUsageRefresh();
+   if(refreshUsage&&result.results?.some(note=>note.state==='complete'||note.state==='failed'))queueUsageRefresh();
    return result.results;
   },
   async pages(pages){
@@ -348,7 +348,7 @@ function create({request,getValue,setValue}){
    const GUIDE='gateway-guide-no-remind-v2',dialog=document.createElement('dialog');dialog.id='gateway-guide';dialog.setAttribute('aria-labelledby','guide-title');dialog.setAttribute('aria-describedby','guide-copy');
    dialog.innerHTML=`<header class="guide-header"><div class="guide-top"><span id="guide-step" aria-live="polite"></span><button type="button" id="guide-skip">先逛逛 <span aria-hidden="true">×</span></button></div><h2 id="guide-title"></h2><p id="guide-copy"></p></header>
     <div id="guide-content"><div id="guide-cards" aria-label="本页功能介绍"></div></div>
-    <footer class="guide-bottom"><nav id="guide-dots" aria-label="欢迎页导航"></nav><p class="guide-access-note">基础字幕与缓存：免登录可以使用；智能功能需登录并开通体验或套餐</p><div class="guide-actions"><label class="guide-reminder"><input type="checkbox" id="guide-no-remind"> 下次不提醒</label><div class="guide-buttons"><button type="button" id="guide-back">上一页</button><button type="button" id="guide-next" class="primary">下一页</button><button type="button" id="guide-login" class="primary" hidden>登录账号</button></div></div><p id="guide-account-note" hidden>还没账号？在抖音或小红书搜「侃侃你的」，私信申请测试账号。暂未开放自助注册。</p></footer>`;
+    <footer class="guide-bottom"><nav id="guide-dots" aria-label="欢迎页导航"></nav><p class="guide-access-note">基础字幕与缓存：免登录可以使用；智能功能需登录并开通体验或套餐</p><div class="guide-actions"><label class="guide-reminder"><input type="checkbox" id="guide-no-remind"> 下次不提醒</label><div class="guide-buttons"><button type="button" id="guide-back">上一页</button><button type="button" id="guide-next" class="primary">下一页</button><button type="button" id="guide-login" class="primary" hidden>登录账号</button></div></div><p id="guide-account-note" hidden>还没账号？请打开 <a href="https://47.77.182.216.sslip.io/gateway/account?tab=register" target="_blank" rel="noopener noreferrer">账号申请页面</a> 查看当前开放状态和办理方式。</p></footer>`;
    const viewer=document.createElement('dialog');viewer.id='guide-image-viewer';viewer.setAttribute('aria-labelledby','guide-viewer-title');viewer.setAttribute('aria-describedby','guide-viewer-copy');viewer.innerHTML='<header class="guide-viewer-head"><strong id="guide-viewer-title"></strong><button type="button" id="guide-viewer-close">返回 ×</button></header><div id="guide-viewer-scroll"><div id="guide-viewer-art" class="guide-frog-art" role="img"></div><p id="guide-viewer-copy"></p></div>';
    const artwork=typeof ZY_ONBOARDING_ARTWORK==='undefined'?'':ZY_ONBOARDING_ARTWORK;dialog.style.setProperty('--guide-artwork','url("'+artwork+'")');viewer.style.setProperty('--guide-artwork','url("'+artwork+'")');
    const guideStyle=document.createElement('style');guideStyle.textContent=`
