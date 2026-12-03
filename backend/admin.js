@@ -27,6 +27,25 @@ function empty(body,columns,message='暂无记录'){
  const row=el('tr'),cell=el('td',message,'table-empty');
  cell.colSpan=columns;row.append(cell);body.append(row);
 }
+function renderExtensionVersions(data){
+ const panel=$('extension-versions');
+ if(!panel)return;
+ panel.hidden=!data;
+ if(!data)return;
+ const body=$('extension-versions-body'),total=data.total_users,target=data.target_version;
+ const share=count=>total?new Intl.NumberFormat('zh-CN',{style:'percent',maximumFractionDigits:1}).format(count/total):'—';
+ $('extension-versions-summary').textContent=target
+  ?'目标版本 '+target+' · '+num(data.target_users)+' / '+num(total)+' 个账号'+(total?'（'+share(data.target_users)+'）':'')
+  :'近 '+num(data.days)+' 天共 '+num(total)+' 个扩展账号 · 尚未配置目标版本';
+ $('extension-versions-scope').textContent='只统计过去 '+num(data.days)+' 天有服务端活动记录的登录扩展账号。每个账号按最近一次扩展活动归类。';
+ body.replaceChildren();
+ for(const item of data.versions){
+  const row=el('tr');
+  td(row,item.version||'版本未知',item.version&&item.version===target?'目标版本':undefined);
+  td(row,num(item.users));td(row,share(item.users));body.append(row);
+ }
+ empty(body,3,'这段时间暂无扩展活动记录');
+}
 function tab(name){if(['analytics','operations','users','actions','prompts'].includes(name)&&!admin)name='calls';activeTab=name;if(name==='analytics')void loadAnalytics();if(name==='prompts')void loadOfficialPrompts();if(name==='operations')void loadOperations();$('account-controls').hidden=!admin||name!=='users';$('stats').hidden=['analytics','operations'].includes(name);document.querySelector('.heading h1').textContent=name==='analytics'?'学习运营概览':'用量一眼看清';$('period').textContent=name==='analytics'?'让每一次学习都有数 · 管理员工作台':name==='operations'?$('operations-month').value+' · 运营月份按 UTC，记录按北京时间':$('period').dataset.general||'';for(const key of ['analytics','operations','users','calls','sessions','actions','prompts']){$(key+'-panel').hidden=key!==name;document.querySelector('[data-tab="'+key+'"]').setAttribute('aria-selected',String(key===name));}}
 function render(data){
  renderPlanSettings(data.plan_templates,data.registration_plan);
@@ -52,6 +71,7 @@ function render(data){
  }
  empty(calls,6);
  const sessions=$('sessions-body');sessions.replaceChildren();for(const s of data.sessions){const row=el('tr');td(row,s.username,s.email);td(row,s.app,[s.client,s.client_version||'版本未知',({"chrome-store":'Chrome 商店',"edge-store":'Edge 商店',unpacked:'本地测试',userscript:'油猴'})[s.client_channel]||'渠道未知'].join(' · '));td(row,date(s.started));td(row,date(s.last_seen));td(row,date(s.ended));const recent=!s.ended&&(s.expires==null||s.expires>Date.now()/1000)&&Date.now()/1000-s.last_seen<=90;td(row,s.ended?'已退出':s.expires!=null&&s.expires<Date.now()/1000?'会话已过期':recent?'最近 90 秒活跃':'暂未活动');sessions.append(row);}empty(sessions,6);
+ renderExtensionVersions(data.extension_versions);
  $('login-panel').hidden=true;$('dashboard').hidden=false;$('account').hidden=false;tab(activeTab);
 }
 async function refresh(){

@@ -2,7 +2,7 @@
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.ZYGateway=api;})(globalThis,function(){
 'use strict';
 const DEFAULT_ORIGIN='';
-const CLIENT_VERSION='0.20.167';
+const CLIENT_VERSION='0.20.173';
 function clientHeaders(){return {'X-Client-Version':CLIENT_VERSION,'X-Client-Channel':'userscript'};}
 const KEY='gateway-account-v1',APP='zhiyun-subtitles',CLIENT=globalThis.ZY_CLIENT_TYPE||'userscript';
 function baseURL(value){const u=new URL(String(value).trim());if(u.username||u.password||u.search||u.hash||!['/','/gateway','/gateway/'].includes(u.pathname)||(u.protocol!=='https:'&&!(u.protocol==='http:'&&['localhost','127.0.0.1'].includes(u.hostname))))throw Error('请填写 HTTPS 服务地址；本机调试可使用 http://127.0.0.1:8080');return u.origin+(u.pathname==='/'?'':'/gateway');}
@@ -341,7 +341,18 @@ function create({request,getValue,setValue}){
   $('gateway-usage').onclick=()=>run(usage);$('gateway-logout').onclick=()=>run(async()=>{try{await logout();}finally{profile='';usageData=null;permissions=null;$('gateway-password').value='';$('gateway-status').textContent='已退出登录，原文字幕、手动同步和缓存仍可使用。';onChange();}});
   let quotaTimer=null,lastQuotaRefresh=0;queueUsageRefresh=()=>{if(!credential()||quotaTimer)return;quotaTimer=setTimeout(()=>{quotaTimer=null;lastQuotaRefresh=Date.now();if(credential())usage().catch(()=>{});},Math.max(700,5000-(Date.now()-lastQuotaRefresh)));};
   const expiryTimer=setInterval(()=>{const changed=canUse('learning')!==previousAccess;refresh();if(changed)onChange();},60000);
-  const heartbeat=()=>{if(document.visibilityState==='hidden'){analytics?.suspend();void analytics?.flush();return;}if(credential()&&(!deferPortalAccess||accountPanelOpen()||accessReady())){if(accessReady()&&accessProfile.capabilities?.analytics===true){void analytics?.flush();}else call('/v1/activity',{}).catch(()=>{});if(!accessReady())usage().catch(e=>{$('gateway-status').textContent='账号服务暂不可用，可点击智能功能重试：'+e.message;});}};const heartbeatTimer=setInterval(heartbeat,60000);document.addEventListener('visibilitychange',heartbeat);const analyticsLeave=()=>{analytics?.suspend();void analytics?.flush();};const analyticsTouch=e=>{if(e.isTrusted&&e.target?.closest?.('#ai-learning,#ai-crop,#panel,#slides,#caption'))analytics?.touch();};globalThis.addEventListener?.('pagehide',analyticsLeave);shadow.addEventListener('pointerdown',analyticsTouch,{passive:true});shadow.addEventListener('keydown',analyticsTouch,{passive:true});cleanupMounted=()=>{stopAccountListener?.();analytics?.suspend();globalThis.removeEventListener?.('pagehide',analyticsLeave);shadow.removeEventListener('pointerdown',analyticsTouch);shadow.removeEventListener('keydown',analyticsTouch);clearInterval(expiryTimer);clearInterval(heartbeatTimer);clearTimeout(quotaTimer);document.removeEventListener('visibilitychange',heartbeat);queueUsageRefresh=()=>{};refreshUI=null;changeListener=null;showAccount=()=>{};reloadAccess=()=>ensureAccess();};heartbeat();refresh();
+  const heartbeat=async()=>{
+   if(document.visibilityState==='hidden'){analytics?.suspend();void analytics?.flush();return;}
+   const bound=account();
+   if(!bound.url||!bound.token||(deferPortalAccess&&!accountPanelOpen()&&!accessReady()))return;
+   if(accessReady()&&accessProfile.capabilities?.analytics===true){
+    if(await analytics?.flush()||!$('sync-toggle')||document.visibilityState==='hidden')return;
+    if(account().token!==bound.token||account().url!==bound.url)return;
+   }
+   void call('/v1/activity',{},bound.token,bound.url).catch(()=>{});
+   if(!accessReady())usage().catch(e=>{$('gateway-status').textContent='账号服务暂不可用，可点击智能功能重试：'+e.message;});
+  };
+  const heartbeatTimer=setInterval(heartbeat,60000);document.addEventListener('visibilitychange',heartbeat);const analyticsLeave=()=>{analytics?.suspend();void analytics?.flush();};const analyticsTouch=e=>{if(e.isTrusted&&e.target?.closest?.('#ai-learning,#ai-crop,#panel,#slides,#caption'))analytics?.touch();};globalThis.addEventListener?.('pagehide',analyticsLeave);shadow.addEventListener('pointerdown',analyticsTouch,{passive:true});shadow.addEventListener('keydown',analyticsTouch,{passive:true});cleanupMounted=()=>{stopAccountListener?.();analytics?.suspend();globalThis.removeEventListener?.('pagehide',analyticsLeave);shadow.removeEventListener('pointerdown',analyticsTouch);shadow.removeEventListener('keydown',analyticsTouch);clearInterval(expiryTimer);clearInterval(heartbeatTimer);clearTimeout(quotaTimer);document.removeEventListener('visibilitychange',heartbeat);queueUsageRefresh=()=>{};refreshUI=null;changeListener=null;showAccount=()=>{};reloadAccess=()=>ensureAccess();};heartbeat();refresh();
   if(!deferPortalAccess)loadAccountUsage();
 
   if($('sync-toggle')){

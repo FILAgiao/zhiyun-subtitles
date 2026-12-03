@@ -1,5 +1,6 @@
 """Regression coverage for protocol-1 clients during store review and deployment."""
 import threading,time,unittest
+from unittest.mock import patch
 from . import test_server as fixture
 from .server import Gateway,Fault,digest
 
@@ -32,6 +33,40 @@ class CompatibilityTests(unittest.TestCase):
         self.assertEqual(self.gateway.history(1)['sessions'][0]['client_channel'],'edge-store')
         with self.gateway.db() as db:db.execute("UPDATE grants SET plan='free' WHERE user=1")
         self.fails(403,lambda:self.call('/v1/ark/responses',self.body,headers))
+
+    def test_admin_version_distribution_uses_latest_extension_activity_per_account(self):
+        self.gateway.add_user('owner@example.test','long-admin-password','zhiyun-subtitles',admin=True)
+        token = self.call('/v1/admin/login', {'email':'owner@example.test','password':'long-admin-password'})[2]['token']
+        owner = {**self.headers, 'Authorization':'Bearer '+token}
+        self.fails(401, lambda:self.call('/v1/admin/overview', method='GET'))
+        now = int(time.time())
+        with patch('backend.admin_api.time.time', return_value=now - 100):
+            self.gateway.open_activity('older-device',1,'zhiyun-subtitles','chrome-extension',None,'0.20.9','edge-store')
+        with patch('backend.admin_api.time.time', return_value=now):
+            self.gateway.open_activity('new-device',1,'zhiyun-subtitles','chrome-extension',None,'0.20.167','chrome-store')
+            self.gateway.touch_activity('new-device','0.20.168','chrome-store')
+            self.gateway.open_activity('obsolete-client',2,'zhiyun-subtitles','chrome-extension',None)
+            self.gateway.open_activity('test-edge',3,'zhiyun-subtitles','chrome-extension',None,'0.20.9','edge-store')
+            self.gateway.open_activity('other-app',4,'other-app','chrome-extension',None,'0.20.168')
+            self.gateway.open_activity('userscript',4,'zhiyun-subtitles','userscript',None,'0.20.168','userscript')
+            self.gateway.open_activity('owner-web',4,'zhiyun-subtitles','admin-web',None,'0.20.168')
+            self.gateway.open_activity('stale',5,'zhiyun-subtitles','chrome-extension',None,'0.20.168')
+            with self.gateway.db() as db:
+                db.execute('UPDATE activity_sessions SET last_seen=? WHERE hash=?',(now-8*86400,'stale'))
+                for i in range(101):
+                    db.execute('INSERT INTO activity_sessions VALUES(?,?,?,?,?,?,NULL,?)',
+                               ('web-'+str(i),2,'zhiyun-subtitles','api',now,now,None))
+            with patch.dict('os.environ', {'RELEASE_VERSION':'0.20.168'}):
+                data = self.call('/v1/admin/overview', headers=owner, method='GET')[2]
+            self.assertEqual(len(data['sessions']),100)
+            self.assertFalse(any(row['client']=='chrome-extension' for row in data['sessions']))
+            self.assertEqual(data['extension_versions'], {
+                'days':7,'target_version':'0.20.168','target_users':1,'total_users':3,
+                'versions':[{'version':'0.20.168','users':1},{'version':'0.20.9','users':1},{'version':'','users':1}],
+            })
+            with patch.dict('os.environ', {'RELEASE_VERSION':''}):
+                data = self.call('/v1/admin/overview', headers=owner, method='GET')[2]
+            self.assertIsNone(data['extension_versions']['target_users'])
 
     def test_old_admin_positive_quota_retains_legacy_and_explicit_free_stays_free(self):
         self.gateway.add_user('owner@example.test','long-admin-password','zhiyun-subtitles',admin=True)

@@ -28,7 +28,7 @@ try{
  });
  await page.waitForFunction(()=>document.getElementById('zy-subtitle-host').shadowRoot.getElementById('status').textContent.includes('已读取 1 条'));await ui.locator('#sync-toggle').evaluate(node=>node.click());assert.equal(await ui.locator('#gateway-login-form').isVisible(),true);assert.equal(await page.evaluate(()=>calls.filter(call=>call.url.includes('/speech/')).length),0);await ui.locator('#settings-close').click();await ui.locator('#settings-open').click();
  await page.evaluate(async()=>{const store=ZYCacheStorage.create();await store.put({key:'layout-fixture',source:'https://vod.cmc.zju.edu.cn/fixture.mp4',visited:Date.now(),title:'计算机体系结构 · 第十二讲 / '+ '很长的文件名_without_spaces_'.repeat(10)+'.mp4',state:'已缓存'},'seen:layout-fixture');});
- await ui.locator('[data-settings=storage]').click();await ui.locator('#batch-refresh').click();const cacheRow=ui.locator('.cache-course').filter({hasText:'计算机体系结构'});await cacheRow.waitFor();
+ await ui.locator('[data-settings=storage]').click();await ui.locator('#cache-batch summary').click();await ui.locator('#batch-refresh').click();const cacheRow=ui.locator('.cache-course').filter({hasText:'计算机体系结构'});await cacheRow.waitFor();
  for(const width of [1280,360]){
   await page.setViewportSize({width,height:760});
   assert.equal(await ui.locator('#settings-content').evaluate(e=>e.scrollWidth>e.clientWidth),false);

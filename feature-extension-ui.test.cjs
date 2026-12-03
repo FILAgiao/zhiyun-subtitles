@@ -3,14 +3,20 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
  const worker=context.serviceWorkers()[0]||await context.waitForEvent('serviceworker');await worker.evaluate(async()=>{globalThis.fetch=async url=>{if(!url.endsWith('/me')&&!url.endsWith('/activity'))throw Error('Unexpected provider request');return new Response(JSON.stringify(url.endsWith('/me')?{username:'fixture',membership:{plan:'trial',active:true,state:'trial',expires:Math.floor(Date.now()/1000)+86400},server_time:Math.floor(Date.now()/1000),usage:{requests:0,request_limit:20,audio_seconds:0,audio_limit:60,total_tokens:0},permissions:{learning:true,translation:true,speech:true}}:{}),{headers:{'Content-Type':'application/json'}});};await chrome.storage.local.set({'gateway-guide-no-remind-v2':true,'cache-auto':false,'gateway-account-v1':{url:'https://47.77.182.216.sslip.io/gateway',token:'fixture-session'}});});
  await context.route('https://example.test/**',r=>r.fulfill({contentType:'text/html',body:'<style>body{font:24px sans-serif}p{margin:30px;width:500px}</style><p id="text">Select this lesson text to explain</p>'}));
  const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto('https://example.test/lesson');const host=page.locator('#zy-subtitle-host');await host.waitFor();
- async function openSettings(){await host.locator('#transcript-open').click();await host.locator('#web-settings-open').click();await host.locator('#settings-tab-ai').click();}
- await openSettings();const middle=host.getByLabel('按住鼠标中键拖动截图',{exact:true}),selection=host.getByLabel('选中文字后显示“爽问一下”',{exact:true});assert.equal(await middle.isChecked(),true);assert.equal(await selection.isChecked(),true);await middle.uncheck();await selection.uncheck();
- const saved=await worker.evaluate(()=>chrome.storage.local.get('ai-learning-settings-v1'));assert.equal(saved['ai-learning-settings-v1'].middleClick,false);assert.equal(saved['ai-learning-settings-v1'].selectionAsk,false);
+ async function openSettings(){await host.getByRole('button',{name:'学习助手菜单'}).click();await host.getByRole('button',{name:'截图设置',exact:true}).click();}
+ const middle=host.getByRole('combobox',{name:'中键截图'}),selection=host.getByLabel('选中文字后显示“爽问一下”',{exact:true});
+ await openSettings();assert.equal(await middle.inputValue(),'classroom');await middle.selectOption('off');
+ await host.locator('#settings-tab-ai').click();assert.equal(await selection.isChecked(),true);await selection.uncheck();
+ const saved=await worker.evaluate(()=>chrome.storage.local.get(['ai-learning-settings-v1','middle-capture-scope']));assert.equal(saved['middle-capture-scope'],'off');assert.equal(saved['ai-learning-settings-v1'].selectionAsk,false);
  await page.reload();await host.waitFor();await page.locator('#text').dblclick({position:{x:30,y:10}});assert.equal(await host.locator('#ai-selection-menu').count(),0);await page.mouse.click(100,160,{button:'middle'});assert.equal(await host.locator('#ai-crop').count(),0);
- await openSettings();assert.equal(await middle.isChecked(),false);assert.equal(await selection.isChecked(),false);await selection.check();await host.locator('#settings-close').click();await host.locator('#ai-questions-close').click();
+ await openSettings();assert.equal(await middle.inputValue(),'off');await host.locator('#settings-tab-ai').click();assert.equal(await selection.isChecked(),false);await selection.check();await host.locator('#settings-close').click();
  await page.evaluate(()=>getSelection().removeAllRanges());await page.locator('#text').dblclick({position:{x:30,y:10}});assert.equal(await host.locator('#ai-selection-menu').count(),1);
  // Real capsule dragging with a stale selection cannot bring the menu back.
  const box=await host.locator('#panel').boundingBox();await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();await page.mouse.move(box.x+box.width/2-80,box.y+box.height/2-50,{steps:10});await page.mouse.up();assert.equal(await host.locator('#ai-selection-menu').count(),0);assert.equal(await host.locator('#settings-dialog').isVisible(),false);
+ const dragged=await host.locator('#panel').boundingBox();
+ assert.ok(Math.abs(dragged.x-box.x+80)<1&&Math.abs(dragged.y-box.y+50)<1);
+ await page.reload();await host.locator('#panel').waitFor();
+ assert.deepEqual(await host.locator('#panel').boundingBox(),dragged);
  await openSettings();await page.setViewportSize({width:390,height:800});await host.locator('#settings-card').screenshot({path:'.test-media/feature-switches-settings-preview.png'});
  assert.deepEqual(errors,[]);console.log('PASS: real Edge MV3 load, Chrome storage persistence through reload, disabled middle/selection, re-enabled selection, actual capsule drag with retained selection, narrow settings; no provider requests.');
 }finally{await context.close();}})().catch(e=>{console.error(e);process.exitCode=1;});

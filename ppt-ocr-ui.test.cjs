@@ -73,7 +73,11 @@ const replayFixture=title+'<div class="player-wrapper"><video id="cmc_player_vid
    throw Error('Expected '+name+' count '+count+'; saw '+(await state(name)).length);
   }
   const ui=page=>page.locator('#zy-subtitle-host');
-  const settings=async(page,tab='ai')=>{const host=ui(page);await host.locator('#settings-open').click();await host.locator('#settings-tab-'+tab).click();return host;};
+  async function showOcr(host){
+   const details=host.locator('#ppt-ocr-settings');
+   if(!await details.evaluate(el=>el.open))await details.locator('summary').click();
+  }
+  const settings=async(page,tab='ai')=>{const host=ui(page);await host.locator('#settings-open').click();await host.locator('#settings-tab-'+tab).click();if(tab==='ai')await showOcr(host);return host;};
   const pageStatus=host=>host.locator('#ppt-ocr-status');
   const recognized=host=>pageStatus(host).getByText('已保存本页课件文字。').waitFor({state:'attached'});
   const changeSlide=(page,src)=>page.locator('.ppt-item-wrapper img').evaluate((node,src)=>{node.src=src},src);
@@ -224,6 +228,7 @@ const replayFixture=title+'<div class="player-wrapper"><video id="cmc_player_vid
   assert.equal(finished.kind,'end');
   assert.equal(finished.source,undefined);
   await modernHost.locator('#settings-tab-ai').click();
+  await showOcr(modernHost);
   await modernHost.locator('#ppt-ocr-enabled').uncheck();
   await pageStatus(modernHost).getByText('在线课件 OCR 已关闭。').waitFor();
   await pageStatus(replayHost).getByText('在线课件 OCR 已关闭。').waitFor({state:'attached'});
@@ -245,6 +250,7 @@ const replayFixture=title+'<div class="player-wrapper"><video id="cmc_player_vid
   await host.locator('#ai-close').click();
   await host.locator('#settings-open').click();
   await host.locator('#settings-tab-ai').click();
+  await showOcr(host);
   await host.locator('#ppt-ocr-enabled').check();
   await host.locator('#settings-tab-attendance').click();
   await host.locator('#attendance-visual').check();

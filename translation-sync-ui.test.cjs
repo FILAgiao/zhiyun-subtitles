@@ -49,6 +49,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   assert.equal(await page.evaluate(()=>requests.some(r=>r.url.includes('responses')&&r.body.input[0].content[0].text.includes('现在我们继续讲下一页'))),false);
   await page.evaluate(()=>videoTime=12);
   await ui.locator('#settings-open').click();await ui.locator('#settings-tab-translation').click();
+   await ui.getByText('高级翻译设置',{exact:true}).click();
   assert.equal(await ui.locator('#translation-profile').count(),0);
   assert.ok(await ui.locator('#translation-batch-size').isVisible());
   await ui.locator('#settings-tab-sync').click();await ui.locator('#auto-sync').check();assert.equal(await ui.locator('#auto-sync').isChecked(),true);

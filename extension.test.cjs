@@ -16,7 +16,8 @@ test('store package uses MV3 and persistent screenshot access with local code an
  assert.equal(m.version,require('./package.json').version);
  assert.deepEqual(m.permissions,['storage','contextMenus','activeTab']);
  assert.deepEqual(m.host_permissions,['<all_urls>']);
- assert.equal(m.action.default_title,'浙大上课爽 · 登录与账号');
+ assert.equal(m.action.default_title,'浙大上课爽 · 截图设置');
+ assert.equal(m.action.default_popup,'popup.html');
  assert.equal(m.homepage_url,'https://47.77.182.216.sslip.io/gateway/');
  assert.ok(m.commands['zy-capture-page']);
  assert.equal(m.permissions.includes('tabs'),false,'persistent pixels do not require unrestricted tab metadata');
@@ -26,7 +27,7 @@ test('store package uses MV3 and persistent screenshot access with local code an
   matches:['https://classroom.zju.edu.cn/livingpage*','https://classroom.zju.edu.cn/livingroom*','https://interactivemeta.cmc.zju.edu.cn/*'],
   js:['storm-entry.js'],run_at:'document_start',all_frames:false,
  });
- assert.deepEqual(fs.readdirSync('dist/extension').sort(),['THIRD_PARTY_NOTICES.txt','background.js','content.js','icon128.png','icon16.png','icon32.png','icon48.png','manifest.json','portal-bridge.js','storm-entry.js'].sort());
+ assert.deepEqual(fs.readdirSync('dist/extension').sort(),['THIRD_PARTY_NOTICES.txt','background.js','content.js','icon128.png','icon16.png','icon32.png','icon48.png','manifest.json','portal-bridge.js','storm-entry.js','popup.html','popup.css','popup.js','capture-preferences.js'].sort());
  assert.match(fs.readFileSync('dist/extension/content.js','utf8'),/const DEFAULT_ORIGIN="https:\/\/47\.77\.182\.216\.sslip\.io\/gateway"/);
 });
 const {captureSenderTab}=require('./extension/background.js');
@@ -59,20 +60,33 @@ test('speech streaming pins all five bridge actions and rejects provider sockets
 test('private screenshot save uses only the pinned clips POST endpoint',()=>{assert.equal(allowedRequest({url:'https://47.77.182.216.sslip.io/gateway/v1/study/clips',method:'POST',data:'{}'}).method,'POST');for(const url of ['https://elsewhere.test/gateway/v1/study/clips','https://47.77.182.216.sslip.io/gateway/v1/study/clips?user=other','https://47.77.182.216.sslip.io/gateway/v1/study/clip-image'])assert.throws(()=>allowedRequest({url,method:'POST',data:'{}'}));});
 
 
-test('toolbar opens the account panel and falls back to the website login while capture stays explicit',async()=>{
- const vm=require('node:vm'),handlers={},opened=[],messages=[];
+test('toolbar popup opens settings and account while the screenshot command stays explicit',async()=>{
+ const vm=require('node:vm'),handlers={},opened=[],messages=[],elements=new Map();
  const event=name=>({addListener(fn){handlers[name]=fn;}});
- const chrome={runtime:{onMessage:event('message'),onConnect:event('connect'),onInstalled:event('installed')},action:{onClicked:event('action')},commands:{onCommand:event('command')},contextMenus:{onClicked:event('context'),create(){}},tabs:{create:async options=>{opened.push(options);},query:async()=>[{id:42,url:'https://example.test/'}],sendMessage:async(id,message,options)=>{
-  messages.push({id,message,options});
-  if(id===44)throw Error('No receiving content script');
-  return {ok:id===42};
- }}};
+ let active={id:42,url:'https://example.test/'};
+ const chrome={
+  runtime:{onMessage:event('message'),onConnect:event('connect'),onInstalled:event('installed')},
+  commands:{onCommand:event('command')},contextMenus:{onClicked:event('context'),create(){}},
+  storage:{local:{get:async()=>({})}},
+  tabs:{create:async options=>opened.push(options),query:async()=>[active],sendMessage:async(id,message,options)=>{
+   messages.push({id,message,options});
+   if(id===44)throw Error('No receiving content script');
+   return {ok:id===42};
+  }}
+ };
+ const document={getElementById(id){if(!elements.has(id))elements.set(id,{});return elements.get(id);}};
+ let closed=0;
+ await vm.runInNewContext(fs.readFileSync('extension/popup.js','utf8'),{
+  chrome,document,window:{close(){closed++;}},ZYCapturePreferences:{create(){},mount(){}}
+ });
+ const click=async id=>{document.getElementById(id).onclick();await new Promise(resolve=>setImmediate(resolve));};
+ await click('full-settings');await click('open-account');assert.equal(closed,2);
+ active={id:44,url:'https://example.test/'};
+ await click('full-settings');assert.match(document.getElementById('popup-status').textContent,/已授权/);
+ await click('open-account');assert.equal(opened[0].url,'https://47.77.182.216.sslip.io/gateway/account?tab=register&login=1');
+ assert.deepEqual(messages.map(({id,message,options})=>[id,message.type,options.frameId]),[[42,'zy-open-settings',0],[42,'zy-open',0],[44,'zy-open-settings',0],[44,'zy-open',0]]);
  vm.runInNewContext(fs.readFileSync('extension/background.js','utf8'),{chrome,URL,AbortController});
- await handlers.action({id:42,url:'https://example.test/'});
- assert.equal(opened.length,0);
- for(const tab of [{id:43,url:'chrome://newtab/'},{id:44,url:'https://example.test/'},{id:45,url:'https://example.test/'},{}])await handlers.action(tab);
- assert.equal(opened.length,4);for(const options of opened)assert.equal(options.url,'https://47.77.182.216.sslip.io/gateway/account?tab=register&login=1');
- assert.deepEqual(messages.map(({id,message,options})=>[id,message.type,options.frameId]),[[42,'zy-open',0],[44,'zy-open',0],[45,'zy-open',0]]);
+ active={id:42,url:'https://example.test/'};
  messages.length=0;await handlers.command('unrelated');assert.equal(messages.length,0);
- await handlers.command('zy-capture-page');assert.equal(messages.length,1);assert.equal(messages[0].id,42);assert.equal(messages[0].message.type,'zy-capture-page');
+ await handlers.command('zy-capture-page');assert.deepEqual(messages.map(({id,message})=>[id,message.type]),[[42,'zy-capture-page']]);
 });

@@ -32,14 +32,17 @@ const fs=require('node:fs'),assert=require('node:assert/strict'),{chromium}=requ
   await classroom.goto('https://interactivemeta.cmc.zju.edu.cn/#/replay?course_id=analytics-test&sub_id=1&tenant_code=112');
   await classroom.evaluate(()=>{
    window.values={'cache-auto':false,'gateway-guide-no-remind-v2':true,'gateway-account-v1':{url:'https://47.77.182.216.sslip.io/gateway',token:'fixture-token'}};
-   window.GM_getValue=(k,d)=>values[k]??d;window.GM_setValue=(k,v)=>values[k]=v;window.GM_deleteValue=k=>delete values[k];window.GM_registerMenuCommand=()=>{};window.sent=[];
-   window.GM_xmlhttpRequest=o=>{let body={};const p=new URL(o.url).pathname;if(p.endsWith('/me'))body={id:1,email:'fixture@example.test',username:'fixture',server_time:Date.now()/1000,capabilities:{analytics:true},usage:{requests:0,request_limit:10000,audio_seconds:0,audio_limit:1000},permissions:{learning:true,translation:true,speech:true},membership:{active:true,plan:'pro'}};else if(p.endsWith('/analytics/events')){sent.push(JSON.parse(o.data));body={ok:true};}else if(p.endsWith('/prompts'))body={prompts:[]};queueMicrotask(()=>o.onload?.({status:200,responseText:JSON.stringify(body)}));return{abort(){}};};
+   window.GM_getValue=(k,d)=>values[k]??d;window.GM_setValue=(k,v)=>values[k]=v;window.GM_deleteValue=k=>delete values[k];window.GM_registerMenuCommand=()=>{};window.sent=[];window.activity=[];
+   window.GM_xmlhttpRequest=o=>{let body={};const p=new URL(o.url).pathname;if(p.endsWith('/me'))body={id:1,email:'fixture@example.test',username:'fixture',server_time:Date.now()/1000,capabilities:{analytics:true},usage:{requests:0,request_limit:10000,audio_seconds:0,audio_limit:1000},permissions:{learning:true,translation:true,speech:true},membership:{active:true,plan:'pro'}};else if(p.endsWith('/analytics/events')){sent.push(JSON.parse(o.data));body={ok:true};}else if(p.endsWith('/activity')){activity.push({version:o.headers['X-Client-Version'],payload:JSON.parse(o.data)});body={ok:true};}else if(p.endsWith('/prompts'))body={prompts:[]};queueMicrotask(()=>o.onload?.({status:200,responseText:JSON.stringify(body)}));return{abort(){}};};
    const video=document.querySelector('video');window.clock={time:0,playing:false};Object.defineProperties(video,{duration:{get:()=>3600},currentTime:{get:()=>clock.time},paused:{get:()=>!clock.playing},readyState:{get:()=>3}});video.play=async()=>{};video.pause=()=>{};
   });
   const script=fs.readFileSync('zhiyun-subtitles.user.js','utf8');
   await classroom.addScriptTag({content:script});const ui=classroom.locator('#zy-subtitle-host');await ui.locator('#mode').waitFor();
   await ui.locator('#mode').selectOption('both');await classroom.waitForTimeout(1500);
+  const heartbeatCount=await classroom.evaluate(()=>activity.length);
   await classroom.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+  await classroom.waitForFunction(count=>activity.length>count,heartbeatCount);
+  assert.deepEqual(await classroom.evaluate(()=>activity.at(-1)),{version:require('./package.json').version,payload:{}});
   assert.equal(await classroom.evaluate(()=>sent.flatMap(b=>b.events).filter(e=>e.kind==='feature').length),0,'paused subtitle and prefetched translation do not count');
   assert.equal(await classroom.evaluate(()=>sessionStorage.getItem('zy-usage-pending-v1')),null,'website storage contains no telemetry');
   await classroom.evaluate(()=>{clock.playing=true;window.playTimer=setInterval(()=>clock.time+=.1,100);});await classroom.waitForTimeout(3500);

@@ -93,6 +93,7 @@ function installClock(){
    const cues=Array.from({length:25},(_,i)=>({start:i?i+2:0,text:'Explain step '+i}));
    const s=await open(cues,[],'context');
    await s.ui.locator('#settings-open').click();await s.ui.locator('#settings-tab-translation').click();
+   await s.ui.getByText('高级翻译设置',{exact:true}).click();
    const cap=s.ui.locator('#translation-batch-size');assert.equal(await cap.inputValue(),'12');
    for(const id of ['translation-profile','translation-context-fields','translation-context-note']){
     assert.equal(await s.ui.locator('#'+id).count(),0,'legacy controls are absent');

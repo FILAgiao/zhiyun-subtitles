@@ -1,5 +1,5 @@
 """Admin metadata and session activity; never persists prompts, images or tokens."""
-import re, sqlite3, time, json, secrets
+import os, re, sqlite3, time, json, secrets
 from calendar import monthrange
 from datetime import datetime, timedelta, timezone
 
@@ -10,6 +10,7 @@ GRANT_FIELDS = ('enabled', *FEATURES, 'expires', 'plan', 'template_applied')
 BEIJING = timezone(timedelta(hours=8))
 DEFAULT_TRANSLATION_LIMIT = 1_000_000
 MAX_TRANSLATION_LIMIT = 100_000_000
+EXTENSION_ACTIVITY_DAYS = 7
 
 def default_plan_template(plan):
     advanced = plan != 'free'
@@ -73,6 +74,7 @@ def migrate(db):
     db.executescript('''
 CREATE TABLE IF NOT EXISTS activity_sessions(hash TEXT PRIMARY KEY,user INTEGER,app TEXT,client TEXT,started INTEGER,last_seen INTEGER,ended INTEGER,expires INTEGER);
 CREATE INDEX IF NOT EXISTS activity_user_time ON activity_sessions(user,started);
+CREATE INDEX IF NOT EXISTS activity_extension_recent ON activity_sessions(app,last_seen) WHERE client='chrome-extension';
 CREATE TABLE IF NOT EXISTS admin_actions(id INTEGER PRIMARY KEY,actor INTEGER,target INTEGER,app TEXT,action TEXT,created INTEGER);
 CREATE TABLE IF NOT EXISTS registration_plan(id INTEGER PRIMARY KEY CHECK(id=1),plan TEXT NOT NULL,request_limit INTEGER NOT NULL,audio_limit INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS plan_templates(plan TEXT PRIMARY KEY,request_limit INTEGER NOT NULL,audio_limit INTEGER NOT NULL,learning INTEGER NOT NULL,translation INTEGER NOT NULL,speech INTEGER NOT NULL);
@@ -108,6 +110,24 @@ class AdminMixin:
             where='WHERE s.user=?' if user is not None else ''
             sessions=[dict(r) for r in db.execute('SELECT u.username,u.email,s.app,s.client,COALESCE(m.client_version,\'\') AS client_version,COALESCE(m.client_channel,\'unknown\') AS client_channel,s.started,s.last_seen,s.ended,s.expires FROM activity_sessions s JOIN users u ON u.id=s.user LEFT JOIN activity_client_metadata m ON m.hash=s.hash '+where+' ORDER BY s.started DESC,s.rowid DESC LIMIT 100',params)]
         return {'calls':calls,'sessions':sessions}
+    def extension_version_overview(self, db):
+        target, _ = self.client_metadata({'X-Client-Version': os.environ.get('RELEASE_VERSION', '')})
+        cutoff = int(time.time()) - EXTENSION_ACTIVITY_DAYS * 86400
+        versions = [dict(row) for row in db.execute('''
+            WITH ranked AS (
+                SELECT COALESCE(m.client_version,'') AS version,
+                       ROW_NUMBER() OVER (PARTITION BY s.user ORDER BY s.last_seen DESC,
+                           (COALESCE(m.client_version,'') <> '') DESC, s.rowid DESC) AS position
+                  FROM activity_sessions s LEFT JOIN activity_client_metadata m ON m.hash=s.hash
+                 WHERE s.app='zhiyun-subtitles' AND s.client='chrome-extension' AND s.last_seen>=?
+            )
+            SELECT version, COUNT(*) AS users FROM ranked WHERE position=1 GROUP BY version
+        ''', (cutoff,))]
+        versions.sort(key=lambda row: tuple(map(int, row['version'].split('.'))) if row['version'] else (), reverse=True)
+        return {'days': EXTENSION_ACTIVITY_DAYS, 'target_version': target,
+                'target_users': next((row['users'] for row in versions if row['version'] == target), 0) if target else None,
+                'total_users': sum(row['users'] for row in versions), 'versions': versions}
+
     def admin_overview(self,period):
         with self.db() as db:
             templates = self.plan_templates(db)
@@ -122,7 +142,8 @@ class AdminMixin:
             total=dict(db.execute('SELECT COUNT(*) AS requests,COALESCE(SUM(total_tokens),0) AS total_tokens,COALESCE(SUM(input_tokens),0) AS input_tokens,COALESCE(SUM(output_tokens),0) AS output_tokens,COALESCE(SUM(seconds),0) AS audio_seconds,COALESCE(SUM(image_count),0) AS images,COALESCE(SUM(web_search),0) AS web_search FROM calls WHERE month=?',(period,)).fetchone())
         with self.db() as db:
             actions=[dict(r) for r in db.execute('SELECT a.actor,a.target,a.app,a.action,a.details,a.created,u.username AS actor_name,t.username AS target_name FROM admin_actions a LEFT JOIN users u ON u.id=a.actor LEFT JOIN users t ON t.id=a.target ORDER BY a.id DESC LIMIT 100')]
-        return {'month':period,'users':people,'totals':total,'actions':actions,
+            extension_versions=self.extension_version_overview(db)
+        return {'month':period,'users':people,'totals':total,'actions':actions,'extension_versions':extension_versions,
                 'registration_plan':registration_plan,'plan_templates':templates,**self.history()}
 
     def plan_templates(self, db):

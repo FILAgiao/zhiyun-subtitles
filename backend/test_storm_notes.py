@@ -87,7 +87,8 @@ class StormNotesTests(unittest.TestCase):
         self.invalid = True
         self.release.set()
         job = self.call(NOTE_PATH, self.input)[2]
-        self.await_state(job['id'], 'failed')
+        failed = self.await_state(job['id'], 'failed')
+        self.assertEqual(failed['error'], '模型的原字幕引用编号无效，可以重试。')
         usage = self.call('/v1/me', method='GET')[2]['usage']
         self.assertEqual((usage['requests'], usage['storm_pages']), (0, 0))
         call = self.gateway.history()['calls'][0]
@@ -163,10 +164,40 @@ class StormNotesTests(unittest.TestCase):
         self.assertEqual(self.call(NOTE_PATH,payload)[0],200)
         self.assertEqual(len(self.events),2)
 
+    def test_group_reports_missing_pages_and_preserves_valid_results(self):
+        self.prepare()
+        self.release.set()
+        with self.gateway.db() as db:
+            db.execute('UPDATE grants SET requests=3 WHERE user=1')
+        pages = [{'page': str(index), 'cues': ['课堂原话'], 'terms': ''} for index in range(3)]
+
+        def missing_page(url, headers, body):
+            status, response_headers, response = self.upstream(url, headers, body)
+            output = response['output'][0]['content'][0]
+            result = json.loads(output['text'])
+            result['pages'] = [page for page in result['pages'] if page['page'] != 2]
+            output['text'] = json.dumps(result)
+            return status, response_headers, response
+
+        gateway = Gateway(self.gateway.path, missing_page)
+        response = gateway.handle('POST', NOTE_PATH, self.headers,
+                                  {'lesson': self.input['lesson'], 'pages': pages}, 'local')[2]
+        self.addCleanup(lambda: gateway.wait_for_drain(3))
+        ids = [note['id'] for note in response['results']]
+        failed = self.await_state(ids[1], 'failed')
+        self.assertEqual(failed['error'], '模型没有返回这一页的稿件，可以重试。')
+        self.assertEqual([self.await_state(task, 'complete')['state'] for task in (ids[0], ids[2])],
+                         ['complete', 'complete'])
+
     def test_group_limit_and_insufficient_allowance_are_rejected_before_model_call(self):
         self.prepare()
         self.release.set()
         pages = [{'page':str(index),'cues':['讲稿'], 'terms':''} for index in range(2)]
+        for empty in ([], ['   ']):
+            self.fails(400, lambda: self.call(NOTE_PATH, self.input | {'cues': empty}))
+            self.fails(400, lambda: self.call(NOTE_PATH, {'lesson': 'lesson', 'pages': [
+                pages[0], pages[1] | {'cues': empty},
+            ]}))
         self.fails(429,lambda:self.call(NOTE_PATH,{'lesson':'lesson','pages':pages}))
         oversized = [page | {'cues':['长'*5200]} for page in pages]
         self.fails(400,lambda:self.call(NOTE_PATH,{'lesson':'lesson','pages':oversized}))

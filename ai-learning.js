@@ -528,7 +528,7 @@
     function save(){const stored={...settings,mode:preferredPromptMode};delete stored.catalog;if(promptStore){stored.prompts=legacyPrompts;stored.customPrompt=legacyCustom;}setValue(STORAGE_KEY,stored);$('ai-mode').value=settings.mode;badge();}
     function choosePromptMode(id){
       if(!settings.modeOrder.includes(id))return;
-      selectedPromptMode=true;preferredPromptMode=id;settings.mode=id;save();
+      selectedPromptMode=true;preferredPromptMode=id;settings.mode=id;save();redrawPrompts();
     }
     async function syncPrompts(force=false){
       if(!promptStore)return true;
@@ -586,7 +586,16 @@
       open();
       return true;
     }
-    function openPageQuestion({slide,context,hasCaptions,paragraph,excerpt,prompt,onClose}){
+    function setPageQuestionImage(bound,src){
+      if(pageQuestion!==bound||bound.preview.signal.aborted)return;
+      bound.image=src;
+      pagePreview.src=src;
+      pagePreview.alt='PPT 第 '+(bound.slide.index+1)+' 页';
+      pagePreview.hidden=false;
+      pageAttachmentLabel.textContent=pagePreview.alt+' · 随问题发送';
+      fitQuestion();
+    }
+    function openPageQuestion({slide,context,hasCaptions,paragraph,excerpt,prompt,question,onClose}){
       if(destroyed||!slide||!ensureAccess())return false;
       if(controller||sendPreparing){status('当前问答仍在进行，完成后可切换提问页。');return false;}
       if(conversationOrigin&&conversationOrigin!==String(getCourseId())){
@@ -611,15 +620,10 @@
       pagePreview.hidden=true;pagePreview.removeAttribute('src');
       pageAttachmentLabel.textContent=pageName+' · 正在读取图片';
       open();
+      if(question){void send(question,{slide});return true;}
       if(prompt)void syncPrompts();
       status(excerpt?'提问将优先引用选中的讲稿文字。':paragraph?'提问将引用这段讲稿。':'');
-      void slideImage(slide,preview.signal).then(src=>{
-        if(pageQuestion!==bound||preview.signal.aborted)return;
-        bound.image=src;
-        pagePreview.src=src;pagePreview.alt=pageName;pagePreview.hidden=false;
-        pageAttachmentLabel.textContent=pageName+' · 随问题发送';
-        fitQuestion();
-      }).catch(()=>{
+      void slideImage(slide,preview.signal).then(src=>setPageQuestionImage(bound,src)).catch(()=>{
         if(pageQuestion===bound&&!preview.signal.aborted)pageAttachmentLabel.textContent=pageName+' · 图片暂不可读，发送时重试';
       });
       return true;
@@ -831,11 +835,23 @@
         if(slide && !boundPage && settings.followSlides && slideContextEnabled && !currentImage){for(const s of recentSlides.filter(s=>s.url!==currentSlide?.url).slice(-1)){try{images.push(await slideImage(s,signal));labels.push(slideLabel(s));}catch(e){if(e.name==='AbortError')throw e;warning='上一页图片未读取，已使用其余课程上下文。';}}}
         if(currentImage){images.push(currentImage);labels.push(attachedSlideLabel||'用户选择的课程区域');}
         else if(currentSlide && slide){
-          try{images.push(boundPage?.image||await slideImage(currentSlide,signal));labels.push(slideLabel(currentSlide));}
-          catch(error){if(!boundPage||error.name==='AbortError')throw error;warning='原图未读取，已使用本页文字资料。';}
+          try{
+            const src=boundPage?.image||await slideImage(currentSlide,signal);
+            images.push(src);
+            labels.push(slideLabel(currentSlide));
+            if(boundPage&&!boundPage.image)setPageQuestionImage(boundPage,src);
+          }catch(error){
+            if(!boundPage||error.name==='AbortError')throw error;
+            if(pageQuestion===boundPage)pageAttachmentLabel.textContent='PPT 第 '+(currentSlide.index+1)+' 页 · 原图未读取';
+            warning='原图未读取，已使用本页文字资料。';
+          }
         }
         const pptRef=explicitPpt||priorPpt;
-        const text=pptRef?await options.getPptText?.(pptRef):'';
+        let text='';
+        if(pptRef){
+          try{text=await options.getPptText?.(pptRef);}
+          catch(error){if(!boundPage||error.name==='AbortError')throw error;}
+        }
         const pptEvidence=text?'【已引用的 PPT 第 '+(pptRef.index+1)+' 页 OCR 文字】\n'+text:'';
         if(boundPage&&!images.length&&!text&&!boundPage.hasCaptions)throw Error('PPT 原图和本页文字尚不可用，请重读资料后重试。');
         const normalContext=()=>currentImage||fresh||(priorPpt&&text)||(conversationOrigin&&conversationOrigin!==String(getCourseId()))?'':String(getContext()||'');
@@ -1364,7 +1380,7 @@
     async function paste(event){if(event.defaultPrevented||panel.hidden||!shadow.host.isConnected||doc.visibilityState==='hidden')return;const serial=requestSerial;const file=[...(event.clipboardData?.items||[])].find(i=>i.type.startsWith('image/'))?.getAsFile();if(!file)return;if(!ensureAccess())return;event.preventDefault();try{const data=await blobToData(file);if(destroyed||serial!==requestSerial||panel.hidden||doc.visibilityState==='hidden')return;if(controller)stop();cleanupCapture?.();showCrop(data,null,true);status('截图已居中，可先圈画，再直接提问或收藏。');}catch(e){status(e.message);}}
     const modified=e=>e.ctrlKey||e.metaKey||e.altKey||e.shiftKey;
     const middleAllowed=e=>{
-      if(e.button!==1||!settings.middleClick||modified(e)||e.defaultPrevented)return false;
+      if(e.button!==1||!(options.allowMiddleCapture?.()??settings.middleClick)||modified(e)||e.defaultPrevented)return false;
       // A link can wrap a shadow host or a slot. The painted child's closest()
       // alone misses these ancestors, so check the complete event path.
       const path=e.composedPath?.()||[e.target],elements=path.filter(node=>node?.nodeType===1);
@@ -1434,18 +1450,32 @@
     listen($('ai-question'),'keydown',e=>{e.stopPropagation();if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send(e.currentTarget.value);}});
     for(const [id,fn] of [['ai-open',explainSlide],['slide-explain',explainSlide],['ai-capture',startCapture]])listen(shadow.getElementById(id),'click',fn);
     function mountSettings(container=shadow.getElementById('settings-ai')){
-      if(!container)return;container.replaceChildren();const form=make('div',{class:'ai-settings'});
-      const field=(label,el)=>{const row=make('label',{class:'ai-stack'});row.append(make('span',{text:label}),el);form.append(row);return el;};
-      const model=field('豆包讲解模型',make('input',{type:'text',readonly:'','aria-label':'豆包讲解模型'}));model.value='豆包 Seed 2.1 Lite（默认）';model.title=DEFAULTS.model;
-      for(const [key,label] of [['middleClick','按住鼠标中键拖动截图'],['selectionAsk','选中文字后显示“爽问一下”'],['followSlides','讲解时参考最近两页 PPT']]){const row=make('label'),input=make('input',{type:'checkbox'});input.checked=settings[key];row.append(input,doc.createTextNode(label));form.append(row);listen(input,'change',()=>{settings[key]=input.checked;if(key==='selectionAsk'&&!settings[key]){selectionGesture=null;closeSelection();}if(key==='followSlides'){slideContextEnabled=settings[key];recentSlides=[];lastSlideKey='';notifySlide();}save();});}
-      const promptList=make('div',{id:'ai-prompt-list'});form.append(make('strong',{text:'讲解方式排序与默认项'}),promptList);
+      if(!container)return;
+      container.querySelector('.ai-settings')?.remove();
+      const form=make('div',{class:'ai-settings'});
+      const preferred=make('select',{'aria-label':'默认讲解方式'});
+      const field=make('label',{class:'settings-row'});field.append(make('span',{text:'默认讲解方式'}),preferred);form.append(field);
+      preferred.onchange=()=>choosePromptMode(preferred.value);
+      const switches=[['selectionAsk','选中文字后显示“爽问一下”']];
+      if(hasSlideSource)switches.push(['followSlides','讲解时参考最近两页 PPT']);
+      if(!options.allowMiddleCapture)switches.unshift(['middleClick','按住鼠标中键拖动截图']);
+      for(const [key,label] of switches){
+        const row=make('label',{class:'settings-row'}),input=make('input',{type:'checkbox'});input.checked=settings[key];
+        row.append(make('span',{text:label}),input);form.append(row);
+        listen(input,'change',()=>{settings[key]=input.checked;if(key==='selectionAsk'&&!settings[key]){selectionGesture=null;closeSelection();}if(key==='followSlides'){slideContextEnabled=settings[key];recentSlides=[];lastSlideKey='';notifySlide();}save();});
+      }
+      const management=make('details',{class:'settings-fold',id:'ai-prompt-management'});
+      const promptList=make('div',{id:'ai-prompt-list'});
+      management.append(make('summary',{text:'管理讲解方式和提示词'}),promptList);form.append(management);
       function drawPrompts(){
         promptList.replaceChildren();
+        preferred.replaceChildren(...settings.modeOrder.map(id=>make('option',{value:id,text:modeInfo(id).label})));
+        preferred.value=settings.mode;
         settings.modeOrder.forEach((id,index)=>{
           const row=make('div',{class:'ai-prompt-row','data-prompt-id':id}),item=modeInfo(id);
           row.append(make('span',{text:item.label+(promptStore?(item.scope==='personal'?' · 我的云端':' · 官方'):'')}));
           const pick=make('button',{type:'button',text:settings.mode===id?'默认':'设为默认','aria-label':'默认：'+item.label});
-          pick.onclick=()=>{choosePromptMode(id);drawPrompts();};row.append(pick);
+          pick.onclick=()=>choosePromptMode(id);row.append(pick);
           for(const [delta,label] of [[-1,'上移'],[1,'下移']]){const button=make('button',{type:'button',text:label,'aria-label':label+'：'+item.label});button.disabled=index+delta<0||index+delta>=settings.modeOrder.length;button.onclick=()=>{const order=settings.modeOrder;[order[index],order[index+delta]]=[order[index+delta],order[index]];refreshModes();save();drawPrompts();};row.append(button);}
           if(promptStore?item.scope==='personal':id==='custom'||id.startsWith('user-')){
             const edit=make('button',{type:'button',text:'编辑','aria-label':'编辑：'+item.label});edit.onclick=()=>{promptName.value=item.label;promptText.value=id==='custom'?settings.customPrompt:item.prompt;add.textContent='保存提示词';add.dataset.editId=id;add.dataset.editRevision=String(item.revision||0);editor.querySelector('[role=status]').textContent='';editor.hidden=false;promptName.focus();};row.append(edit);
@@ -1478,10 +1508,10 @@
         delete add.dataset.editId;add.textContent='添加提示词';refreshModes();save();drawPrompts();promptName.value=promptText.value='';importStatus.textContent=promptStore?'提示词已保存到账号云端。':'提示词已保存。';closeEditor();
       }catch(e){editor.querySelector('[role=status]').textContent=e.message;}finally{add.disabled=false;}};
       editor.querySelector('.ai-prompt-card').append(add,make('p',{role:'status'}));
-      const createPrompt=make('button',{type:'button',text:'新建提示词'});createPrompt.onclick=()=>{delete add.dataset.editId;add.textContent='添加提示词';promptName.value=promptText.value='';editor.querySelector('[role=status]').textContent='';editor.hidden=false;promptName.focus();};form.append(createPrompt,importStatus);
+      const createPrompt=make('button',{type:'button',text:'新建提示词'});createPrompt.onclick=()=>{delete add.dataset.editId;add.textContent='添加提示词';promptName.value=promptText.value='';editor.querySelector('[role=status]').textContent='';editor.hidden=false;promptName.focus();};management.append(createPrompt,importStatus);
       if(promptStore){
         const syncStatus=make('p',{id:'ai-prompt-sync-status',role:'status'}),refresh=make('button',{type:'button',text:'刷新云端提示词'});
-        refresh.onclick=()=>{void syncPrompts(true);};form.append(syncStatus,refresh);
+        refresh.onclick=()=>{void syncPrompts(true);};management.append(syncStatus,refresh);
         redrawPrompts=()=>{syncStatus.textContent=promptMessage;createPrompt.disabled=!promptStore.account()||!promptCloudReady;drawPrompts();};
         if(legacyPrompts.length||legacyCustom){const migrate=make('button',{type:'button',text:'将旧本地提示词导入当前账号云端'});migrate.onclick=async()=>{migrate.disabled=true;const account=promptStore.account();try{
           if(!account||!await syncPrompts()||!promptCloudReady)throw Error('当前服务器尚未提供云端提示词保存，请稍后刷新；旧本地提示词仍保留。');
@@ -1492,9 +1522,9 @@
             else await mutatePrompt('save',{...item,revision:0});
           }
           legacyPrompts=[];legacyCustom='';save();migrate.remove();importStatus.textContent='旧提示词已导入当前账号，旧本地副本已移除。';
-        }catch(e){importStatus.textContent=e.message;migrate.disabled=false;}};form.append(migrate);}
-        redrawPrompts();
-      }drawPrompts();
+        }catch(e){importStatus.textContent=e.message;migrate.disabled=false;}};management.append(migrate);}
+      }else redrawPrompts=drawPrompts;
+      redrawPrompts();
       container.append(form);
     }
     greeting();badge();mountSettings();

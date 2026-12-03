@@ -7,7 +7,7 @@ const cardQuotes=require('./load-card-quotes.cjs')();
 const onboardingArtwork=require('./load-onboarding-assets.cjs')();
 let s=fs.readFileSync('zhiyun-subtitles.user.js','utf8').replace(/\r\n/g,'\n');
 const begin='// BEGIN BUNDLED LEARNING MODULES',end='// END BUNDLED LEARNING MODULES';
-const files=['warm-theme.js','appearance-theme.js','progressive-cache.bundle.js','cache-storage.js','study-ui.js','classroom-media.js','ppt-viewport.js','storm-reading.js','attendance-reminder.js','ppt-ocr.js','speech-phonetics.bundle.js','speech-alignment.js','speech-stream.js','player-interactions.js','math-render.bundle.js','card-render.bundle.js','capture-bridge-client.js','ai-learning.js','translation-request.js','usage-analytics.js','gateway-client.js','web-assistant.js'];
+const files=['warm-theme.js','appearance-theme.js','capture-preferences.js','progressive-cache.bundle.js','cache-storage.js','study-ui.js','classroom-media.js','ppt-viewport.js','storm-reading.js','attendance-reminder.js','ppt-ocr.js','speech-phonetics.bundle.js','speech-alignment.js','speech-stream.js','player-interactions.js','math-render.bundle.js','card-render.bundle.js','capture-bridge-client.js','ai-learning.js','translation-request.js','usage-analytics.js','gateway-client.js','web-assistant.js'];
 // Use jsQR's locator only. The captured code can be too small to decode its contents.
 const qrLibrary=fs.readFileSync(require.resolve('jsqr'),'utf8');
 const qrScan=/function scan\(matrix\) \{[\s\S]*?(?=var defaultOptions =)/;

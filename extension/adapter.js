@@ -44,7 +44,7 @@ function captureExtensionTab(signal){
 async function startExtension(run){
  // All-sites host access removes Chromium's activeTab gate. Keep each capture
  // behind one real screenshot action in this isolated content-script world.
- const screenshotButtons=new Set(['web-page-ask','ai-capture','ai-screenshot','ai-capture-retry']);
+ const screenshotButtons=new Set(['web-page-ask','storm-capture','ai-capture','ai-screenshot','ai-capture-retry']);
  let activation=null,middle=null,generation=0;
  const available=()=>window.top===window&&document.visibilityState==='visible';
  const focused=()=>available()&&document.hasFocus();
@@ -114,7 +114,11 @@ async function startExtension(run){
  const GM_setValue=(key,value)=>{saved[key]=value;persist(()=>chrome.storage.local.set({[key]:value}));};
  const GM_deleteValue=key=>{delete saved[key];persist(()=>chrome.storage.local.remove(key));};
  const GM_registerMenuCommand=()=>{};
- const accountListeners=new Set();
+ const accountListeners=new Set(),storageListeners=new Set();
+ globalThis.ZYExtensionStorage={
+  onChange(keys,listener){const entry={keys,listener};storageListeners.add(entry);return ()=>storageListeners.delete(entry);},
+  async setPreference(key,value){await chrome.storage.local.set({[key]:value});saved[key]=value;}
+ };
  globalThis.ZYExtensionAccount={
   onChange(listener){accountListeners.add(listener);return ()=>accountListeners.delete(listener);},
   openWebsiteLogin(){return chrome.runtime.sendMessage({type:'zy-open-website-login'});}
@@ -125,6 +129,7 @@ async function startExtension(run){
   for(const [key,value] of Object.entries(changes)){
    if(Object.hasOwn(value,'newValue'))saved[key]=value.newValue;else delete saved[key];
   }
+  for(const {keys,listener} of storageListeners){if(keys.some(key=>Object.hasOwn(changes,key)))listener();}
   const next=saved['gateway-account-v1'];
   if(oldAccount?.token!==next?.token||oldAccount?.url!==next?.url){
    for(const listener of accountListeners)listener();
@@ -133,9 +138,13 @@ async function startExtension(run){
  chrome.runtime.onMessage.addListener((m,sender,respond)=>{
   if(sender.id!==chrome.runtime.id)return;const shadow=document.getElementById('zy-subtitle-host')?.shadowRoot;if(!shadow)return;
   if(m.type==='zy-capture-page'){const button=shadow.getElementById('web-page-ask')||shadow.getElementById('ai-screenshot');if(button){authorize(true);button.click();}}
+  if(m.type==='zy-open-settings'){
+   globalThis.ZYExtensionSettings?.open('capture');
+   respond({ok:shadow.getElementById('settings-dialog')?.hidden===false});
+  }
   if(m.type==='zy-open'){
    const account=shadow.getElementById('account-open');if(!account)return;
-   const panel=shadow.getElementById('panel');if(panel)panel.hidden=false;
+   const panel=shadow.getElementById('panel');if(panel&&!panel.classList.contains('zy-assistant-launcher'))panel.hidden=false;
    const compact=shadow.getElementById('compact');if(compact)compact.hidden=true;
    account.click();
    respond({ok:shadow.getElementById('settings-dialog')?.hidden===false});

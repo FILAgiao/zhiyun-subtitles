@@ -299,6 +299,17 @@
 <section id="prompts-panel" class="tab-panel" hidden><h2>官方提示词</h2><p>登录用户自动获取已启用的官方讲解方式。个人提示词由用户在扩展中管理，管理员列表不展示个人内容。</p><p id="official-prompt-status" role="status"></p><button type="button" id="official-prompt-refresh">刷新官方提示词</button><div id="official-prompt-list"></div><form id="official-prompt-form" class="card"><h3>新增 / 编辑官方提示词</h3><input type="hidden" id="official-prompt-id"><input type="hidden" id="official-prompt-revision" value="0"><label>名称<input id="official-prompt-label" required maxlength="50"></label><label>内容<textarea id="official-prompt-text" required maxlength="1800" rows="10"></textarea></label><label><input id="official-prompt-enabled" type="checkbox" checked>启用（关闭后用户列表隐藏）</label><button type="submit" class="primary">保存官方提示词</button><button type="button" id="official-prompt-new">新建</button></form></section>
 <section id="actions-panel" class="tab-panel" data-family="audit" hidden><h2>最近 100 次管理操作</h2><div class="table-wrap"><table><thead><tr><th>时间 / 管理员</th><th>用户 / 应用</th><th>操作</th><th>调整内容</th></tr></thead><tbody id="actions-body"></tbody></table></div></section>
 <section id="calls-panel" class="tab-panel" data-family="usage"><div class="section-title"><h2>最近 100 次调用</h2><p>记录模型、图片数量、Token 和完成状态，不保存问题、截图或回答。</p></div><div class="table-wrap"><table><thead><tr><th>时间 / 用户</th><th>APP / 功能</th><th>模型</th><th>输入 / 输出 Token</th><th>图片 / 语音</th><th>状态</th></tr></thead><tbody id="calls-body"></tbody></table></div></section>
-<section id="sessions-panel" class="tab-panel" data-family="accounts" hidden><div class="section-title"><h2>登录与活动时段</h2><p>时间按北京时间显示。登录、最后活动和退出有记录；这不等同于完整上网历史。课堂可见且已登录时每分钟更新活动，不收集其他网页地址。</p></div><div class="table-wrap"><table><thead><tr><th>用户名</th><th>APP / 客户端</th><th>登录时间</th><th>最后活动</th><th>退出时间</th><th>状态</th></tr></thead><tbody id="sessions-body"></tbody></table></div></section>
+<section id="sessions-panel" class="tab-panel" data-family="accounts" hidden>
+  <section id="extension-versions" class="card" aria-labelledby="extension-versions-title" hidden>
+    <div class="section-title">
+      <h2 id="extension-versions-title">扩展版本分布</h2>
+      <p id="extension-versions-summary" role="status"></p>
+      <p id="extension-versions-scope"></p>
+    </div>
+    <div class="table-wrap"><table><thead><tr><th scope="col">版本</th><th scope="col">账号数</th><th scope="col">占比</th></tr></thead><tbody id="extension-versions-body"></tbody></table></div>
+  </section>
+  <div class="section-title"><h2>登录与活动时段</h2><p>时间按北京时间显示。登录、最后活动和退出有记录；这不等同于完整上网历史。课堂可见且已登录时每分钟更新活动，不收集其他网页地址。</p></div>
+  <div class="table-wrap"><table><thead><tr><th>用户名</th><th>APP / 客户端</th><th>登录时间</th><th>最后活动</th><th>退出时间</th><th>状态</th></tr></thead><tbody id="sessions-body"></tbody></table></div>
+</section>
 <footer>Token 来自豆包官方 usage；仪表盘按北京时间统计，额度与费用按 UTC 月统计。专用字幕翻译按原文字符限额。模型输入和输出 Token 用于估算供应商费用。待核对请求可能仍产生供应商费用。</footer>
 </section></main></body></html>

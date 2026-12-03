@@ -13,7 +13,7 @@ const fs=require('node:fs'),assert=require('node:assert/strict'),{chromium}=requ
  const host=page.locator('#host'),status=host.locator('#ai-prompt-sync-status');await page.waitForFunction(()=>document.querySelector('#host').shadowRoot.querySelector('#ai-prompt-sync-status').textContent.includes('已同步'));
  assert.equal(await page.evaluate(()=>writes.length),0,'legacy prompts must not upload automatically');
  assert.equal(await host.locator('[data-prompt-id="user-legacy"]').count(),0);
- await host.getByRole('button',{name:'新建提示词',exact:true}).click();await host.getByLabel('新提示词名称').fill('我的云端瓜');await host.getByLabel('新提示词内容').fill('ALICE_CLOUD_SECRET');await host.getByRole('button',{name:'添加提示词',exact:true}).click();
+ await host.getByText('管理讲解方式和提示词',{exact:true}).click();await host.getByRole('button',{name:'新建提示词',exact:true}).click();await host.getByLabel('新提示词名称').fill('我的云端瓜');await host.getByLabel('新提示词内容').fill('ALICE_CLOUD_SECRET');await host.getByRole('button',{name:'添加提示词',exact:true}).click();
  await host.locator('[data-prompt-id]').filter({hasText:'我的云端瓜'}).waitFor();assert.doesNotMatch(JSON.stringify(await page.evaluate(()=>saved)),/ALICE_CLOUD_SECRET/);
  const row=host.locator('[data-prompt-id]').filter({hasText:'我的云端瓜'});await row.getByRole('button',{name:/默认/}).click();
  await page.evaluate(()=>assistant.send('解释细胞'));await page.waitForFunction(()=>modelCalls.length===1);assert.match(await page.evaluate(()=>modelCalls[0].input[0].content),/ALICE_CLOUD_SECRET/);
