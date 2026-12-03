@@ -92,7 +92,7 @@ async function readerState(){
           note:body=>{
             if(body.generate)return new Promise(resolve=>pendingNotes.push({body,finish:()=>resolve({state:'complete'})}));
             noteLookups.push(body);
-            return Promise.resolve({state:'missing'});
+            return new Promise(resolve=>{window.finishLookup=()=>resolve({state:'missing'});});
           },
         },
       };
@@ -116,7 +116,7 @@ async function readerState(){
     const content=reader.locator('[data-storm=content]');
     const status=reader.locator('[data-storm=status]');
     const rewrite=reader.getByRole('button',{name:'AI 改写',exact:true});
-    await reader.getByRole('button',{name:'AI 整理稿',exact:true}).click();
+    assert.equal(await reader.getByRole('button',{name:'AI 整理稿',exact:true}).getAttribute('aria-pressed'),'true');
     assert.equal(await status.textContent(),'等待学校原字幕，匹配到本页后可整理。');
     assert.equal(await content.textContent(),'');
     assert.equal(await rewrite.isDisabled(),true);
@@ -126,12 +126,41 @@ async function readerState(){
     assert.equal(await rewrite.isDisabled(),true);
     assert.deepEqual(await page.evaluate(()=>[noteLookups.length,pendingNotes.length]),[0,0]);
     await page.evaluate(()=>window.updateCaptions([{start:1,text:'新匹配的原字幕'}]));
-    await reader.getByRole('button',{name:'整理本页',exact:true}).waitFor();
+    await page.waitForFunction(()=>typeof finishLookup==='function');
+    assert.equal(await content.textContent(),'');
+    await page.evaluate(()=>window.finishLookup());
+    const explain=reader.getByRole('button',{name:'讲解此页',exact:true});
+    await explain.waitFor();
+    assert.equal(await content.locator('.storm-line').count(),0);
+    const starter=content.getByRole('button',{name:'批量 AI 整理',exact:true});
+    const courseIntro=content.locator('[data-storm=course-intro]');
+    await courseIntro.getByRole('heading',{name:'本课还没有 AI 整理稿'}).waitFor();
+    assert.equal(await reader.locator('.storm-head [data-storm=batch]').isHidden(),true);
+    await content.getByText('可先整理已匹配原字幕的 1 页。',{exact:true}).waitFor();
+    await page.evaluate(()=>window.updateCaptions([{start:1,text:'新匹配的原字幕'},101]));
+    await content.getByText('可先整理已匹配原字幕的 2 页。',{exact:true}).waitFor();
+    const alignment=await content.evaluate(container=>{
+      const region=container.getBoundingClientRect();
+      const intro=container.querySelector('[data-storm=course-intro]').getBoundingClientRect();
+      const button=container.querySelector('[data-storm=explain]').getBoundingClientRect();
+      return {horizontal:Math.abs(button.left+button.width/2-region.left-region.width/2),
+        vertical:Math.abs((intro.top+button.bottom)/2-region.top-container.clientHeight/2)};
+    });
+    assert.ok(alignment.horizontal<4&&alignment.vertical<30);
     assert.equal(await rewrite.isEnabled(),true);
     assert.equal(await page.evaluate(()=>pendingNotes.length),0);
     assert.deepEqual(await page.evaluate(()=>noteLookups.map(job=>job.cues)),[['新匹配的原字幕']]);
+    assert.equal(await page.evaluate(()=>noteLookups[0].preset.id),'review');
+    await starter.click();
+    const confirmation=reader.getByRole('dialog',{name:'批量 AI 整理'});
+    await confirmation.getByText('正在读取提示词和已有讲稿…').waitFor();
+    await page.evaluate(()=>window.finishSetup());
+    await confirmation.getByText(/最多使用 2 次/).waitFor();
+    assert.equal(await page.evaluate(()=>pendingNotes.length),0);
+    await confirmation.getByRole('button',{name:'关闭',exact:true}).click();
+    assert.equal(await starter.evaluate(button=>button.getRootNode().activeElement===button),true);
     await page.evaluate(()=>{window.holdTerms=true;});
-    await reader.getByRole('button',{name:'整理本页',exact:true}).click();
+    await explain.click();
     await page.waitForFunction(()=>typeof releaseTerms==='function');
     await page.evaluate(async()=>{
       window.updateCaptions([]);
@@ -176,6 +205,7 @@ async function readerState(){
     await dialog.getByText(/已停止发送剩余页/).waitFor();
     assert.deepEqual(await page.evaluate(()=>pendingNotes.map(job=>job.body.preset.id)),['review','review']);
     await dialog.getByRole('button',{name:'关闭'}).click();
+    await reader.getByRole('button',{name:'原字幕',exact:true}).click();
     const body=reader.locator('[data-storm=content]');
     const stamps=Array.from({length:60},(_,index)=>index+1);
     await page.evaluate(stamps=>window.updateCaptions(stamps),stamps);
@@ -232,7 +262,7 @@ async function readerNotePrefetch(){
           lesson,index+':'+slides[index].time,[cues[index].original],
         ])));
         const key=Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,'0')).join('');
-        saved[key]=[{id:'saved-'+(index+1),style:'standard',label:'AI 整理稿',state:'complete'}];
+        saved[key]=[{id:'saved-'+(index+1),style:'historical-review',label:'已保存的复习稿',state:'complete'}];
       }
       window.ZhiyunLearning={renderMarkdown(_doc,copy,text){copy.textContent=text;}};
       window.noteRequests=[];window.statusRequests=[];
@@ -241,13 +271,16 @@ async function readerNotePrefetch(){
         prompts:{list:async()=>({prompts:[]})},
         storm:{
           pages:async()=>({pages:saved}),
-          statuses:(ids,options)=>{
-            statusRequests.push({ids,...options});
-            return new Promise(resolve=>{window.resolvePrefetch=()=>resolve(ids.map(id=>({
-              id,state:'complete',note:{summary:'讲稿 '+id,paragraphs:[{text:'已有整理内容 '+id,cues:[1]}]},
-            })));});
+          status(id,options){
+            statusRequests.push({ids:[id],...options});
+            return new Promise(resolve=>{
+              const finish=()=>resolve({id,state:'complete',note:{
+                summary:'讲稿 '+id,paragraphs:[{text:'已有整理内容 '+id,cues:[1]}],
+              }});
+              if(id==='saved-1')window.resolveInitialNote=finish;
+              else window.resolvePrefetch=finish;
+            });
           },
-          status:async(id,options)=>{statusRequests.push({ids:[id],...options});throw Error('重复查询');},
           note:async body=>{noteRequests.push(body);return {state:'missing'};},
         },
       };
@@ -257,24 +290,26 @@ async function readerNotePrefetch(){
     });
     await page.locator('#storm-open').click();
     const reader=page.locator('#storm-reader');
-    await page.waitForFunction(()=>typeof resolvePrefetch==='function');
-    await reader.getByRole('button',{name:'AI 整理稿',exact:true}).click();
-    await reader.getByText('原字幕 1',{exact:true}).waitFor();
+    assert.equal(await reader.getByRole('button',{name:'AI 整理稿',exact:true}).getAttribute('aria-pressed'),'true');
+    await page.waitForFunction(()=>typeof resolveInitialNote==='function'&&typeof resolvePrefetch==='function');
+    assert.equal(await reader.locator('.storm-content').textContent(),'');
     await reader.getByRole('button',{name:'下一页'}).click();
-    await reader.getByText('原字幕 2',{exact:true}).waitFor();
-    await page.evaluate(()=>resolvePrefetch());
+    await page.evaluate(()=>{resolveInitialNote();resolvePrefetch();});
     await reader.getByText('已有整理内容 saved-2',{exact:true}).waitFor();
     await reader.locator('[data-storm=ppt]').hover();
     await page.mouse.wheel(0,-100);
     await reader.getByText('已有整理内容 saved-1',{exact:true}).waitFor();
     await reader.getByRole('button',{name:/第 3 页/}).click();
-    await reader.getByRole('button',{name:'整理本页',exact:true}).waitFor();
-    await reader.getByText('原字幕 3',{exact:true}).waitFor();
+    await reader.getByRole('button',{name:'讲解此页',exact:true}).waitFor();
+    assert.equal(await reader.locator('.storm-content .storm-line').count(),0);
+    assert.equal(await reader.locator('.storm-content').getByRole('button',{name:'批量 AI 整理',exact:true}).count(),0);
     await reader.getByRole('button',{name:'上一页'}).click();
     await reader.getByText('已有整理内容 saved-2',{exact:true}).waitFor();
     await reader.getByRole('button',{name:'下一页'}).click();
-    await reader.getByRole('button',{name:'整理本页',exact:true}).waitFor();
-    assert.deepEqual(await page.evaluate(()=>statusRequests),[{ids:['saved-1','saved-2'],refreshUsage:false}]);
+    await reader.getByRole('button',{name:'讲解此页',exact:true}).waitFor();
+    assert.deepEqual(await page.evaluate(()=>statusRequests),[
+      {ids:['saved-1'],refreshUsage:true},{ids:['saved-2'],refreshUsage:false},
+    ]);
     assert.deepEqual(await page.evaluate(()=>noteRequests.map(body=>[body.page,body.generate])),[['2:20',false]]);
   }finally{await browser.close();}
 }
@@ -396,20 +431,46 @@ async function reading() {
         video:document.querySelector('video')?.getBoundingClientRect().toJSON(),duration:document.querySelector('video')?.duration})));
       throw error;
     }
+    const intro=reader.locator('[data-storm=course-intro]');
+    await intro.getByText('可先整理已匹配原字幕的 2 页。',{exact:true}).waitFor();
+    assert.equal(await reader.getByRole('button',{name:'AI 整理稿',exact:true}).getAttribute('aria-pressed'),'true');
+    assert.equal(await page.evaluate(()=>window.paid),0);
+    await page.setViewportSize({width:390,height:820});
+    const centralBatch=reader.getByRole('button',{name:'批量 AI 整理',exact:true});
+    const [actionBox,notesBox]=await Promise.all([centralBatch.boundingBox(),reader.locator('#storm-notes').boundingBox()]);
+    assert.ok(actionBox.x>=notesBox.x&&actionBox.x+actionBox.width<=notesBox.x+notesBox.width);
+    await reader.getByRole('button',{name:'原字幕',exact:true}).click();
     await reader.getByText('第一张课件的原字幕。',{exact:true}).waitFor();
     const header=reader.locator('.storm-head');
     const course=header.locator('[data-storm=course]');
+    const grid=reader.locator('.storm-grid');
+    const ppt=reader.locator('[data-storm=ppt]');
+    const notes=reader.locator('#storm-notes'),splitter=reader.getByRole('separator',{name:'调整讲稿栏宽度'});
+    const index=reader.getByRole('navigation',{name:'课件页码'});
+    for(const [width,height,minNotes,maxNotes,minPpt] of [
+      [1920,1080,520,540,1200],
+      [2560,1440,700,720,1600],
+      [3840,2160,710,720,2800],
+    ]){
+      await page.setViewportSize({width,height});
+      const [headBox,gridBox,pptBox,notesBox,indexBox]=await Promise.all(
+        [header,grid,ppt,notes,index].map(locator=>locator.boundingBox()));
+      assert.ok(headBox.x<=40&&Math.abs(width-headBox.x-headBox.width-headBox.x)<1);
+      assert.equal(headBox.x,gridBox.x);
+      assert.equal(headBox.width,gridBox.width);
+      assert.ok(headBox.height<=45);
+      assert.ok(indexBox.width>=76&&indexBox.width<=88);
+      assert.ok(pptBox.width>=minPpt);
+      assert.ok(notesBox.width>=minNotes&&notesBox.width<=maxNotes);
+      assert.ok(indexBox.x+indexBox.width<pptBox.x&&pptBox.x+pptBox.width<notesBox.x);
+      assert.equal(notesBox.x+notesBox.width,gridBox.x+gridBox.width);
+      if(width===2560&&process.env.STORM_LAYOUT_PREVIEW)await page.screenshot({path:process.env.STORM_LAYOUT_PREVIEW});
+    }
     await page.setViewportSize({width:1920,height:1080});
-    const desktopHeader=await header.boundingBox();
-    const desktopGrid=await reader.locator('.storm-grid').boundingBox();
-    assert.equal(desktopHeader.width,1600);
-    assert.equal(desktopHeader.x,desktopGrid.x);
-    assert.equal(desktopHeader.width,desktopGrid.width);
-    assert.ok(desktopHeader.height<=45);
     assert.equal(await course.getAttribute('title'),courseTitle);
+    const desktopGrid=await grid.boundingBox();
     const desktopLauncher=await reader.locator('#storm-launcher').boundingBox();
     assert.ok(Math.abs(desktopLauncher.x+desktopLauncher.width-(desktopGrid.x+desktopGrid.width-12))<1);
-    if(process.env.STORM_LAYOUT_PREVIEW)await page.screenshot({path:process.env.STORM_LAYOUT_PREVIEW});
     const stormMenu=reader.getByRole('button',{name:'学习助手菜单'});
     const dragFromMenu=async(dx,dy)=>{
       const box=await stormMenu.boundingBox(),x=box.x+box.width/2,y=box.y+box.height/2;
@@ -429,10 +490,8 @@ async function reading() {
     assert.deepEqual(await reader.locator('#storm-launcher').boundingBox(),movedLauncher);
     await dragFromMenu(60,45);
     await page.setViewportSize({width:1440,height:900});
-    const ppt=reader.locator('[data-storm=ppt]');
     const currentPage=reader.locator('[data-storm=index] [aria-current=page]');
     assert.equal(await currentPage.textContent(),'01');
-    const notes=reader.locator('#storm-notes'),splitter=reader.getByRole('separator',{name:'调整讲稿栏宽度'});
     const defaultNotes=await notes.boundingBox();
     assert.ok(Math.abs(defaultNotes.width-392)<2);
     const divider=await splitter.boundingBox();
@@ -444,6 +503,9 @@ async function reading() {
     assert.ok(Math.abs((await notes.boundingBox()).width-340)<2);
     await splitter.press('ArrowLeft');
     assert.equal(await splitter.getAttribute('aria-valuenow'),'364');
+    await page.setViewportSize({width:2560,height:1440});
+    assert.equal((await notes.boundingBox()).width,364);
+    await page.setViewportSize({width:1440,height:900});
     const zoom=reader.getByRole('slider',{name:'PPT 缩放'});
     const remember=reader.getByRole('checkbox',{name:'本课沿用'});
     const image=ppt.locator('img');
@@ -495,7 +557,7 @@ async function reading() {
     await reader.getByRole('button',{name:'下一页'}).click();
     assert.equal(await page.evaluate(()=>document.querySelector('video').paused),true);
     await reader.getByRole('button',{name:'AI 整理稿'}).click();
-    try{await reader.getByRole('button',{name:'整理本页',exact:true}).click();}
+    try{await reader.getByRole('button',{name:'讲解此页',exact:true}).click();}
     catch(error){console.error(errors,await reader.locator('[data-storm=status]').textContent());throw error;}
     const topic=reader.locator('.storm-topic');
     await reader.getByRole('heading',{name:'本页主题'}).waitFor();
@@ -551,8 +613,8 @@ async function reading() {
       await versions.getByRole('button',{name}).click();
     };
     await reader.getByText('整理版本 2',{exact:true}).waitFor();
-    await chooseVersion(/复习稿 · v1.*(排队中|整理中)/);
     await reader.locator('[data-storm=status]').filter({hasText:/复习稿 · v1 · (排队中|整理中)/}).waitFor();
+    assert.equal(await reader.locator('header [data-storm=batch]').evaluate(button=>button===button.getRootNode().activeElement),true);
     await page.evaluate(()=>{window.holdGroup=false;});
     await reader.getByText('复习讲稿 1:8',{exact:true}).waitFor();
     await reader.getByRole('button',{name:'批量 AI 整理',exact:true}).waitFor();
@@ -573,6 +635,11 @@ async function reading() {
     assert.equal(await rail.getByRole('button',{name:/第 2 页.*2 份稿件/}).getAttribute('data-state'),'complete');
 
     await page.setViewportSize({width:390,height:820});
+    const [narrowPpt,narrowNotes]=await Promise.all([ppt.boundingBox(),notes.boundingBox()]);
+    assert.equal(narrowPpt.x,narrowNotes.x);
+    assert.equal(narrowPpt.width,narrowNotes.width);
+    assert.ok(narrowNotes.y>=narrowPpt.y+narrowPpt.height);
+    assert.equal(await splitter.isHidden(),true);
     await reader.getByRole('button',{name:'AI 改写',exact:true}).click();
     const rewrite=reader.getByRole('dialog',{name:'AI 改写'});
     await rewrite.getByText(/你可以用特定方法整理此页/).waitFor();
@@ -905,6 +972,9 @@ async function timetable(){
     const opened=await next;
     opened.setDefaultTimeout(12000);
     await opened.locator('#storm-reader').waitFor({timeout:12000});
+    const defaultNotes=opened.locator('#storm-reader').getByRole('button',{name:'AI 整理稿',exact:true});
+    assert.equal(await defaultNotes.getAttribute('aria-pressed'),'true');
+    await opened.locator('#storm-reader').getByRole('button',{name:'原字幕',exact:true}).click();
     await opened.locator('#storm-reader').getByText('第一张课件的原字幕。',{exact:true}).waitFor();
     await second.evaluate(()=>{
       const template=document.querySelector('#delayed-video');

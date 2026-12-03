@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         浙大上课爽
 // @namespace    zhiyunzimu.local
-// @version      0.20.173
+// @version      0.20.176
 // @description  网课不硬扛，浙大上课爽！智云课堂同步字幕、PPT 讲解与本机缓存。
 // @match        https://*/*
 // @match        http://*/*
@@ -1196,8 +1196,8 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       <section id="storm-notes" class="storm-text">
         <div class="storm-tabs">
           <div class="storm-modes" role="group" aria-label="字幕与讲稿">
-            <button type="button" data-storm="raw" aria-pressed="true">原字幕</button>
-            <button type="button" data-storm="ai" aria-pressed="false">AI 整理稿</button>
+            <button type="button" data-storm="raw" aria-pressed="false">原字幕</button>
+            <button type="button" data-storm="ai" aria-pressed="true">AI 整理稿</button>
             <button type="button" data-storm="rewrite" aria-label="AI 改写" aria-haspopup="dialog" title="AI 改写">＋</button>
           </div>
           <div class="storm-tools">
@@ -1236,15 +1236,20 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     </dialog>`;
   const style=doc.createElement('style');
   style.textContent=`
-    :host([data-storm-reading]){--storm-side:max(clamp(12px,2.5vw,44px),calc((100vw - 1600px) / 2));--storm-rail:76px;--storm-gap:14px;--storm-notes-size:var(--storm-notes-width,clamp(290px,27.2222vw,420px))}
-    #storm-reader{position:fixed;inset:0;z-index:200;display:grid;grid-template-rows:auto minmax(0,1fr);font:15px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;color:#203248;pointer-events:none}
+    :host([data-storm-reading]){
+      --storm-side:clamp(12px,2.5vw,40px);
+      --storm-rail:clamp(76px,3.45vw,88px);
+      --storm-gap:clamp(14px,.8vw,20px);
+      --storm-notes-size:var(--storm-notes-width,clamp(290px,calc((100vw - 2 * var(--storm-side)) * .28655),720px));
+    }
+    #storm-reader{position:fixed;inset:0;z-index:200;display:grid;grid-template-rows:auto minmax(0,1fr);font:clamp(15px,.82vw,18px)/1.55 "Segoe UI","Microsoft YaHei",sans-serif;color:#203248;pointer-events:none}
     #storm-reader *{box-sizing:border-box}
     #storm-reader .storm-backdrop{position:absolute;inset:0;background:#edf2fa;pointer-events:auto}
     #storm-reader .storm-head,#storm-reader .storm-grid{position:relative;width:calc(100% - 2 * var(--storm-side));margin-inline:auto}
     #storm-reader .storm-head{display:flex;gap:8px;align-items:center;justify-content:space-between;min-height:42px;padding:5px 10px;background:#fff;border:1px solid #d8e2ef;border-top:0;border-radius:0 0 10px 10px;pointer-events:auto}
     #storm-reader h2,#storm-reader h3,#storm-reader p,#storm-reader figure{margin:0}
     #storm-reader .storm-heading{display:flex;align-items:center;gap:9px;min-width:0}
-    #storm-reader .storm-heading h2{flex:none;font-size:17px;line-height:1.2;white-space:nowrap}
+    #storm-reader .storm-heading h2{flex:none;font-size:clamp(17px,.9vw,20px);line-height:1.2;white-space:nowrap}
     #storm-reader .storm-heading>p{min-width:0;padding-inline-start:9px;border-inline-start:1px solid #d8e2ef;font-size:12px;line-height:1.25;color:#435873;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     #storm-reader .storm-grid{display:grid;grid-template-columns:var(--storm-rail) minmax(0,1fr) var(--storm-notes-size);gap:var(--storm-gap);padding:12px 0 16px;min-height:0}
     #storm-reader .storm-index,#storm-reader .storm-text,#storm-reader .storm-pager,#storm-reader .storm-ppt{background:#fff;border:1px solid #d8e2ef;border-radius:12px;pointer-events:auto}
@@ -1255,6 +1260,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     #storm-reader .storm-head .storm-actions{flex:none;flex-wrap:nowrap;gap:6px}
     #storm-reader .storm-head button{padding:4px 8px;font-size:12px;line-height:1.5;white-space:nowrap}
     #storm-reader .storm-index{display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:8px;overflow:auto}
+    #storm-reader :is(.storm-index,.storm-pager,.storm-tabs) button{font-size:inherit}
     #storm-reader .storm-index button{position:relative;flex-shrink:0}
     #storm-reader .storm-index button[aria-current=page]{font-weight:700;box-shadow:inset 3px 0 #a6ceff}
     #storm-reader .storm-index button::after{position:absolute;top:0;right:3px;font-size:11px;font-weight:700}
@@ -1304,21 +1310,28 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     #storm-reader .storm-batch p{margin:12px 0}
     #storm-reader .storm-visual,#storm-reader .storm-text{display:flex;flex-direction:column;gap:10px;min-height:0;min-width:0}
     #storm-reader .storm-visual{position:relative}
-    #storm-reader .storm-ppt{flex:1;min-height:0;padding:12px;display:grid;place-items:center;text-align:center;overflow:hidden}
+    #storm-reader .storm-ppt{flex:1;min-height:0;padding:clamp(12px,.65vw,18px);display:grid;place-items:center;text-align:center;overflow:hidden}
     #storm-reader .storm-ppt img{display:block;max-height:100%;max-width:100%;width:100%;height:100%;min-height:0;object-fit:contain;user-select:none}
     #storm-reader .storm-ppt[data-ppt-zoomed]{cursor:grab}
     #storm-reader .storm-ppt[data-ppt-panning]{cursor:grabbing}
     #storm-reader .storm-ppt figcaption{color:#435873}
-    #storm-reader .storm-pager{padding:8px;justify-content:center}
-    #storm-reader [data-storm=ppt-controls]{justify-content:center}
+    #storm-reader .storm-pager{padding:clamp(8px,.45vw,12px);justify-content:center}
+    #storm-reader [data-storm=ppt-controls]{justify-content:center;font-size:clamp(12px,.65vw,15px)}
     #storm-reader .storm-splitter{position:absolute;inset-block:0;right:calc(-1 * var(--storm-gap));width:var(--storm-gap);cursor:col-resize;touch-action:none;pointer-events:auto;display:grid;place-items:center}
     #storm-reader .storm-splitter::after{content:'';width:4px;height:36px;border-radius:4px;background:#9cb4d2}
     #storm-reader .storm-splitter:is(:hover,:focus-visible,[data-dragging])::after{background:#2352a9}
     #storm-reader .storm-replay-link{padding:6px 10px;border:1px solid #d1dced;border-radius:7px;color:#23436e;text-decoration:none}
     #storm-reader .storm-replay-link:hover{background:#ecf2ff}
-    #storm-reader .storm-text{padding:14px;overflow:hidden;container-type:inline-size}
+    #storm-reader .storm-text{padding:clamp(14px,.8vw,22px);overflow:hidden;container-type:inline-size}
     #storm-reader .storm-content{flex:1;min-height:0;overflow:auto;padding-right:4px;overflow-wrap:anywhere}
     #storm-reader .storm-content p{font:inherit;color:inherit;white-space:pre-wrap}
+    #storm-reader .storm-note-empty{box-sizing:border-box;min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:12px;text-align:center}
+    #storm-reader .storm-note-empty p{font-size:13px;color:#405674}
+    #storm-reader .storm-course-intro{display:grid;justify-items:center;gap:8px}
+    #storm-reader .storm-course-intro h3{font-size:1.13em}
+    #storm-reader .storm-course-intro button{margin-top:3px}
+    #storm-reader:has([data-storm=course-intro]:not([hidden])) [data-storm=batch]{display:none}
+    #storm-reader .storm-note-empty:has([data-storm=course-intro]:not([hidden])) [data-storm=explain]{border-color:transparent;background:transparent;color:#23436e}
     #storm-reader .storm-head{z-index:4}
     #storm-reader .storm-sync{position:relative;flex:none;margin:0;font-size:12px;line-height:1.45;border:1px solid #d8e2ef;border-radius:20px;padding:2px 8px;color:#344e6d}
     #storm-reader .storm-sync>summary{margin:0;padding:0;min-height:0;line-height:18px;white-space:nowrap}
@@ -1397,7 +1410,8 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     const seconds=Math.max(0,Math.floor(time));
     return [Math.floor(seconds/60),seconds%60].map(part=>String(part).padStart(2,'0')).join(':');
   };
-  let opened=false, course='', selected=0, mode='raw', noteMode='standard', data=null, source=null, viewKey='', viewPage='', video=null;
+  let opened=false, course='', selected=0, mode='standard', noteMode='standard', data=null, source=null, viewKey='', viewPage='', video=null;
+  let automaticVersion=true;
   let lastImage='', pendingOpen=false, pendingBookmark=null, savedBookmark='';
   let generation=0, timer=0, stoppedAt=0, account='', nativePlaying=false;
   let activeFocus=null, headerAttached=false, nextHeaderCheck=0, routeKey='';
@@ -1415,9 +1429,13 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
   function applyNotesWidth(width=desiredNotesWidth){
     if(!grid.clientWidth||win.innerWidth<=820)return;
     const max=maxNotesWidth();
-    const defaultWidth=Math.min(420,Math.max(minNotesWidth,Math.round(win.innerWidth*392/1440)));
-    const next=Math.round(Math.max(minNotesWidth,Math.min(max,Number.isFinite(width)?width:defaultWidth)));
-    shadow.host.style.setProperty('--storm-notes-width',next+'px');
+    if(Number.isFinite(width)){
+      const next=Math.round(Math.max(minNotesWidth,Math.min(max,width)));
+      shadow.host.style.setProperty('--storm-notes-width',next+'px');
+    }else{
+      shadow.host.style.removeProperty('--storm-notes-width');
+    }
+    const next=notes.offsetWidth;
     splitter.setAttribute('aria-valuemin',minNotesWidth);
     splitter.setAttribute('aria-valuemax',max);
     splitter.setAttribute('aria-valuenow',next);
@@ -1663,6 +1681,8 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     if(!snapshot.eligible)return;
     if(opened)return;
     opened=true;
+    automaticVersion=true;
+    mode='standard';
     shadow.host.setAttribute('data-storm-reading','');
     versionKey='';
     activeFocus=shadow.activeElement||doc.activeElement;
@@ -1837,34 +1857,16 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
   function chooseStyle(key,generate=false){
     const style=styleFor(key);
     if(style)setValue?.(styleSetting,style.preset?{scope:style.preset.scope,id:style.preset.id}:{id:'standard'});
+    automaticVersion=false;
     openNotes(key,generate);
   }
-  async function openPreferredNote(){
-    const preferred=()=>noteMode!=='standard'&&(styleFor(noteMode)||records(pageNow())?.has(noteMode))
-      ?noteMode:preferredStyle().key;
-    if(captionIssue(pageNow())){openNotes(preferred());return;}
-    const owner=account, lesson=course, index=selected;
-    const current=()=>opened&&owner===account&&gateway.credential()===owner&&course===lesson&&selected===index&&mode==='raw';
-    $('ai').disabled=true;
-    const status=$('status'), previous=status.textContent;
-    if(owner&&!catalogLoaded)status.textContent='正在读取 AI 整理提示词…';
-    try{await loadStyles();}
-    catch{
-      if(current()){
-        status.textContent='读取提示词失败。可以重试，或先用普通整理。';
-        if(!$('content').querySelector('[data-storm-default]')){
-          const fallback=el('button','使用普通整理');
-          fallback.type='button';
-          fallback.dataset.stormDefault='';
-          fallback.onclick=()=>openNotes('standard');
-          $('content').append(fallback);
-        }
-      }
-      return;
-    }finally{$('ai').disabled=false;}
-    if(!current())return;
-    status.textContent=previous;
-    openNotes(preferred());
+  function automaticNoteMode(page=pageNow()){
+    const items=records(page), preferred=preferredStyle().key;
+    if(batch&&(queuedFor(page)||items?.has(batch.style.key)))return batch.style.key;
+    const versions=[...items?.values()||[]];
+    const available=state=>items?.get(preferred)?.state===state?preferred:
+      versions.find(item=>item.state===state)?.style;
+    return available('complete')||available('running')||preferred;
   }
   function loadStyles(force=false){
     if(!account||catalogRequest||catalogLoaded&&!force)return catalogRequest;
@@ -1918,11 +1920,16 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
           void requestNote(false);
       }
       if(batchDialog.open)renderBatch();
+      updateCourseStart();
       scheduleNotePrefetch();
     })().catch(()=>{
       if(versionRequest===pending)versionKey='';
       return false;
-    }).finally(()=>{if(versionRequest===pending)versionRequest=null;});
+    }).finally(()=>{
+      if(versionRequest!==pending)return;
+      versionRequest=null;
+      updateCourseStart();
+    });
     versionRequest=pending;
     return pending;
   }
@@ -2113,10 +2120,22 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     content.scrollTop=anchor?.isConnected?content.scrollTop+anchor.getBoundingClientRect().top-anchorTop:scroll;
     $('status').textContent=lines.length?(pageNow()?'学校原字幕 · 已标注回放时间':'全课原字幕 · 等待匹配课件'):'';
   }
-  function action(text,handler){
+  function action(text,handler,target=$('content')){
     const button=el('button',text,'storm-primary');
     button.type='button';button.onclick=handler;
-    $('content').append(button);
+    target.append(button);
+    return button;
+  }
+  function updateCourseStart(){
+    const intro=$('course-intro');
+    if(!intro)return;
+    const matched=data.pages.filter(page=>page.cues.length);
+    const started=matched.some(page=>[...records(page)?.values()||[]].some(item=>
+      item.state==='complete'||item.state==='running'));
+    const show=automaticVersion&&!batch&&!!versionKey&&!started&&matched.length>0;
+    intro.hidden=!show;
+    $('course-pages').textContent='可先整理已匹配原字幕的 '+matched.length+' 页。';
+    $('explain-hint').hidden=show;
   }
   function renderTopic(summary){
     const box=el('section','','storm-summary'), heading=el('div','','storm-summary-line');
@@ -2143,7 +2162,6 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     return String(selection).trim().slice(0,1000);
   }
   function renderNote(state){
-    const promptLabel=styleFor(mode)?.preset?styleFor(mode).label:'';
     const content=$('content');
     cancelTranslations();
     content.replaceChildren();
@@ -2204,20 +2222,34 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       content.append(el('p',state.state==='queued'?'轮到本页后将自动开始。':'完成后，稿件会显示在这里。可切回原字幕继续阅读。'));
       return;
     }
-    $('status').textContent=state.state==='failed'?'AI 整理失败 · '+(state.error||'可以重试。'):
-      state.error||'整理成功占用 1 次 AI 问答额度。同一页已生成的稿件可直接复用。';
-    if(promptLabel)content.append(el('p','本页将使用「'+promptLabel+'」整理。'));
-    content.append(el('p','整理会使用本页原字幕与可用的 PPT 识别文字，完成后可逐段核对原句。'));
-    const actionText={failed:'重试整理本页',paused:'继续整理本页'}[state.state]||'整理本页';
-    if(styleFor(mode))action(actionText,()=>void requestNote(true));
-    const transcript=el('div');
-    appendLines(transcript,linesNow());
-    content.append(transcript);
+    const style=styleFor(mode);
+    $('status').textContent=state.state==='failed'?'AI 整理失败 · '+(state.error||'可以重试。'):state.error||'';
+    if(!style)return;
+    const empty=el('div','','storm-note-empty');
+    if(state.state==='missing'&&!state.error){
+      const intro=el('div','','storm-course-intro'), pages=el('p');
+      intro.dataset.storm='course-intro';
+      intro.hidden=true;
+      pages.dataset.storm='course-pages';
+      intro.append(el('h3','本课还没有 AI 整理稿'),pages);
+      const start=action('批量 AI 整理',()=>void openBatch(start),intro);
+      start.setAttribute('aria-haspopup','dialog');
+      empty.append(intro);
+    }
+    const actionText={failed:'重试整理本页',paused:'继续整理本页'}[state.state]||'讲解此页';
+    const explain=action(actionText,()=>void requestNote(true),empty);
+    explain.dataset.storm='explain';
+    explain.title='整理成功后计 1 次 AI 问答额度';
+    const hint=el('p',style.preset?'用「'+style.label+'」整理本页，成功后计 1 次 AI 问答额度。':
+      '整理成功后计 1 次 AI 问答额度。');
+    hint.dataset.storm='explain-hint';
+    empty.append(hint);
+    content.append(empty);
+    updateCourseStart();
   }
   async function requestNote(generate){
     const page=pageNow();
-    const picked=mode, saved=pageVersions(page).get(picked);
-    const style=styleFor(picked)||(saved?{key:picked,label:saved.label}:null);
+    const picked=mode;
     const request=++generation;
     clearTimeout(timer);
     const still=()=>opened&&mode===picked&&request===generation&&account===gateway.credential();
@@ -2230,9 +2262,24 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     if(!gateway.credential()){
       $('status').textContent='登录后即可使用 AI 整理稿。';
       $('content').replaceChildren();
-      action('登录账号',()=>{close();gateway.openAccount();});
+      const empty=el('div','','storm-note-empty');
+      action('登录账号',()=>{close();gateway.openAccount();},empty);
+      $('content').append(empty);
       return;
     }
+    if(!generate&&automaticVersion&&!queuedFor(page)){
+      const known=records(page)?.get(picked);
+      if(!known||!['complete','running'].includes(known.state)){
+        $('content').replaceChildren();
+        $('status').textContent='正在查找已有讲稿…';
+        await Promise.allSettled([loadStyles(),refreshVersions()]);
+        if(!still())return;
+        const auto=automaticNoteMode(page);
+        if(auto!==picked){changeMode(auto);return;}
+      }
+    }
+    const saved=pageVersions(page).get(picked);
+    const style=styleFor(picked)||(saved?{key:picked,label:saved.label}:null);
     if(!style){
       $('status').textContent='本页没有这份讲稿，请选择其他版本。';
       $('content').replaceChildren();
@@ -2248,8 +2295,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     if(cached){renderNote(cached);return;}
     const content=$('content');
     content.replaceChildren();
-    if(!generate)renderRaw();
-    $('status').textContent=generate?'正在提交本页整理…':'本页原字幕 · 正在查找已有讲稿…';
+    $('status').textContent=generate?'正在提交本页整理…':'正在查找已有讲稿…';
     stoppedAt=Date.now()+190000;
     async function readState(state){
       if(!sameScope())return;
@@ -2257,6 +2303,9 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       renderRailStatus();
       if(!still())return;
       renderVersions();
+      const current=records(page)?.get(picked);
+      const completed=state.state!=='complete'&&current?.state==='complete'&&cachedNote(current.id);
+      if(completed){renderNote(completed);return;}
       renderNote(state);
       if(state.state!=='running')return;
       if(Date.now()>stoppedAt){$('status').textContent='整理仍在后台进行，可重新打开 AI 整理稿查询。';return;}
@@ -2273,7 +2322,6 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       }
       if(!still())return;
       $('content').replaceChildren();
-      renderRaw();
       $('status').textContent=error.message;
       if(error.code==='storm_preset_changed'){
         try{
@@ -2368,10 +2416,13 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     $('batch-close').textContent=batch?'收起':'关闭';
     $('batch').textContent=batch?'批量整理 '+batch.done+' / '+batch.total:'批量 AI 整理';
     $('close').title=batch?'返回普通回放后，本次批量整理会继续进行。':'';
+    updateCourseStart();
   }
-  async function openBatch(){
+  let batchTrigger=null;
+  async function openBatch(trigger=$('batch')){
     if(!account){close();gateway.openAccount();return;}
     if(batchDialog.open)return;
+    batchTrigger=trigger;
     if(batch){
       batchDialog.showModal();
       renderBatch();
@@ -2424,6 +2475,10 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       queue:new Map(pages.map(page=>[page.index,pageKey(pageInput(page))])),cancelled:false};
     batch=work;
     batchMessage='正在准备本次整理…';
+    if(mode!=='raw'&&(queuedFor(pageNow())||records(pageNow())?.has(style.key))){
+      automaticVersion=false;
+      changeMode(style.key);
+    }
     renderRailStatus();
     renderBatch();
     const own=()=>work.route===routeKey&&work.account===account&&account===gateway.credential();
@@ -2435,8 +2490,10 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       renderRailStatus();
       if(opened&&pageNow()?.index===page.index&&pageKey(pageInput(pageNow()))===pageKey(input)){
         renderVersions();
-        if(mode===style.key&&prior?.state!==state.state&&(state.state!=='complete'||state.note))renderNote(state);
+        if(mode===style.key&&prior?.state!==state.state&&prior?.state!=='complete'&&
+          (state.state!=='complete'||state.note))renderNote(state);
       }
+      if(opened)updateCourseStart();
     }
     async function processGroup(entries){
       if(!active())return;
@@ -2591,7 +2648,8 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     if(routeKey!==keyForRoute){
       if(routeKey){
         close(false);
-        course='';source=null;data=null;selected=0;mode='raw';noteMode='standard';viewKey='';viewPage='';railKey='';versionKey='';batchMessage='';
+        course='';source=null;data=null;selected=0;mode='standard';noteMode='standard';viewKey='';viewPage='';railKey='';versionKey='';batchMessage='';
+        automaticVersion=true;
         versions.clear();
         pageHashes.clear();
         clearNoteCache();
@@ -2632,6 +2690,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       versions.clear();versionKey='';versionRequest=null;catalogRequest=null;catalogLoaded=false;styles=[standardStyle];batchMessage='';groupedSupported=false;
       clearNoteCache();
       noteMode='standard';
+      automaticVersion=true;
       if(mode!=='raw')mode='standard';
     }
     if(account&&!catalogLoaded&&previousAccount!==account)void loadStyles()?.catch(()=>{});
@@ -2689,6 +2748,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     }
     renderRailStatus();
     void refreshVersions();
+    updateCourseStart();
     if(batchDialog.open&&!batch)renderBatch();
     if(!$('previews').hidden)fillPreviews();
     const image=$('image'), url=page?.slide.url||'';
@@ -2729,7 +2789,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
   $('previous').onclick=()=>pick(selected-1);
   $('next').onclick=()=>pick(selected+1);
   $('raw').onclick=()=>openNotes('raw');
-  $('ai').onclick=()=>{if(mode==='raw')void openPreferredNote();};
+  $('ai').onclick=()=>{if(mode==='raw')openNotes(automaticVersion?automaticNoteMode():noteMode);};
   $('rewrite').onclick=()=>void openRewrite();
   $('rewrite-close').onclick=()=>$('rewrite-dialog').close();
   $('rewrite-start').onclick=()=>{
@@ -2749,6 +2809,10 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
   $('batch-start').onclick=()=>void startBatch();
   $('batch-stop').onclick=stopBatch;
   $('batch-close').onclick=()=>batchDialog.close();
+  batchDialog.addEventListener('close',()=>{
+    if(opened)(batchTrigger?.getClientRects().length?batchTrigger:$('batch')).focus({preventScroll:true});
+    batchTrigger=null;
+  });
   const preview=$('previews');
   new ResizeObserver(()=>{if(opened)centerIndexPage();}).observe(indexRail);
   function hidePreviewSoon(){
@@ -6284,7 +6348,7 @@ return {create,opaque,courseKey,MAX_EVENTS,MAX_BATCH};
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.ZYGateway=api;})(globalThis,function(){
 'use strict';
 const DEFAULT_ORIGIN="https://47.77.182.216.sslip.io/gateway";
-const CLIENT_VERSION='0.20.173';
+const CLIENT_VERSION='0.20.176';
 function clientHeaders(){return {'X-Client-Version':CLIENT_VERSION,'X-Client-Channel':'userscript'};}
 const KEY='gateway-account-v1',APP='zhiyun-subtitles',CLIENT=globalThis.ZY_CLIENT_TYPE||'userscript';
 function baseURL(value){const u=new URL(String(value).trim());if(u.username||u.password||u.search||u.hash||!['/','/gateway','/gateway/'].includes(u.pathname)||(u.protocol!=='https:'&&!(u.protocol==='http:'&&['localhost','127.0.0.1'].includes(u.hostname))))throw Error('请填写 HTTPS 服务地址；本机调试可使用 http://127.0.0.1:8080');return u.origin+(u.pathname==='/'?'':'/gateway');}
