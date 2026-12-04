@@ -256,6 +256,9 @@ function bookmarkIndex(pages, bookmark) {
 }
 
 function readingMarkdown(text){
+  // Older notes often used an inline bold label in place of a heading.
+  text=text.replace(/^\*\*([^*\n：:]{3,32})(?:[：:]\*\*|\*\*[ \t]*[：:])[ \t]*(?=[^\s\n])/,(_,label)=>
+    '## '+label.trim()+'\n\n');
   let block='';
   return text.split(/\r?\n/).map(line=>{
     const boundary=line.match(/^\s*(\x60{3,}|~{3,}|\$\$|\\\[|\\\])/);
@@ -303,7 +306,6 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
         </details>
       </div>
       <div class="storm-actions">
-        <button type="button" class="storm-primary" data-storm="batch">批量 AI 整理</button>
         <button type="button" data-storm="close">返回普通回放</button>
       </div>
     </header>
@@ -314,8 +316,6 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
         <figure class="storm-ppt" data-storm="ppt"><img data-storm="image" alt="" draggable="false"><figcaption data-storm="image-empty"></figcaption></figure>
         <div class="storm-pager">
           <button type="button" data-storm="previous">上一页</button><span data-storm="page"></span><button type="button" data-storm="next">下一页</button>
-          <button type="button" data-storm="sources">重读资料</button>
-          <a class="storm-replay-link" data-storm="replay" target="_blank" rel="noopener">观看老师的视频（新标签页）</a>
           <div data-storm="ppt-controls"></div>
         </div>
         <div class="storm-splitter" data-storm="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整讲稿栏宽度" aria-controls="storm-notes"></div>
@@ -328,6 +328,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
             <button type="button" data-storm="rewrite" aria-label="AI 改写" aria-haspopup="dialog" title="AI 改写">＋</button>
           </div>
           <div class="storm-tools">
+            <button type="button" data-storm="batch" aria-haspopup="dialog">批量 AI 整理</button>
             <details class="storm-versions" data-storm="versions" hidden>
               <summary data-storm="versions-title">整理版本</summary>
               <div class="storm-version-list" data-storm="version-list" role="group" aria-label="本页整理版本"></div>
@@ -342,7 +343,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     <dialog class="storm-batch" data-storm="rewrite-dialog" aria-labelledby="storm-rewrite-title">
       <h3 id="storm-rewrite-title">AI 改写</h3>
       <p>你可以用特定方法整理此页。生成进度和稿件会显示在右上角的「整理版本」中。</p>
-      <label>整理方式 <select data-storm="rewrite-prompt"></select></label>
+      <label><span>整理方式</span><select data-storm="rewrite-prompt"></select></label>
       <p role="status" data-storm="rewrite-status"></p>
       <div class="storm-actions">
         <button type="button" class="storm-primary" data-storm="rewrite-start">整理本页</button>
@@ -351,14 +352,15 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     </dialog>
     <dialog class="storm-batch" data-storm="batch-dialog" aria-labelledby="storm-batch-title">
       <h3 id="storm-batch-title">批量 AI 整理</h3>
-      <label>提示词 <select data-storm="batch-prompt"></select></label>
-      <p>系统按字幕长度自动分组。额度按成功生成的新稿计。</p>
+      <label><span>提示词</span><select data-storm="batch-prompt"></select></label>
+      <label class="storm-batch-current" data-storm="batch-current" hidden><input type="checkbox" data-storm="batch-include-current" checked><span>包含当前页</span></label>
+      <p>额度按成功生成的新稿计。已有同版本讲稿或正在整理的页会跳过。</p>
       <p data-storm="batch-activity" hidden>收起窗口或返回普通回放后会继续整理。切换课程或关闭标签页会停止发送剩余页。</p>
       <p role="status" data-storm="batch-status"></p>
       <div class="storm-actions">
         <button type="button" class="storm-primary" data-storm="batch-start">开始批量整理</button>
         <button type="button" data-storm="batch-stop" hidden>停止剩余页</button>
-      <button type="button" data-storm="batch-close">关闭</button>
+        <button type="button" data-storm="batch-close">关闭</button>
       </div>
     </dialog>`;
   const style=doc.createElement('style');
@@ -403,7 +405,8 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     #storm-reader .storm-previews img{width:100%;aspect-ratio:16/9;object-fit:contain;background:#edf2fa}
     #storm-reader .storm-tabs,#storm-reader .storm-tools{display:flex;align-items:center;gap:6px}
     #storm-reader .storm-tabs{justify-content:space-between;flex-wrap:wrap}
-    #storm-reader .storm-tools{margin-inline-start:auto}
+    #storm-reader .storm-tools{margin-inline-start:auto;max-width:100%;flex-wrap:wrap;justify-content:flex-end}
+    #storm-reader [data-storm=batch]{white-space:nowrap;font-variant-numeric:tabular-nums}
     #storm-reader .storm-modes{display:flex;gap:2px;padding:2px;background:#f3f6fc;border:1px solid #dbe5f4;border-radius:9px}
     #storm-reader .storm-modes button{border:0;background:transparent;box-shadow:none;white-space:nowrap}
     #storm-reader .storm-modes button[aria-pressed=true]{background:#2352a9;color:#fff}
@@ -431,13 +434,19 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     @media(max-width:820px){
       :host([data-storm-reading]) #ai-learning{height:min(530px,65dvh)}
     }
-    #storm-reader .storm-batch select{max-width:100%;min-width:0}
+    #storm-reader .storm-batch label{display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:center;gap:8px 12px;margin:14px 0}
+    #storm-reader .storm-batch .storm-batch-current:not([hidden]){display:flex;gap:8px}
+    #storm-reader .storm-batch .storm-batch-current[hidden]{display:none}
+    #storm-reader .storm-batch label span,#storm-reader .storm-batch button{white-space:nowrap}
+    #storm-reader .storm-batch select{width:100%;max-width:100%;min-width:0;text-overflow:ellipsis}
+    #storm-reader .storm-batch [role=status]{white-space:pre-line;font-variant-numeric:tabular-nums}
+    @media(max-width:460px){#storm-reader .storm-batch label{grid-template-columns:minmax(0,1fr)}}
     #storm-reader .storm-batch{color:#203248;pointer-events:auto;width:min(480px,calc(100vw - 32px));border:1px solid #a8b7cc;border-radius:14px;padding:20px;background:#fff}
     #storm-reader .storm-batch::backdrop{background:#142b4a40}
     #storm-reader .storm-batch p{margin:12px 0}
     #storm-reader .storm-visual,#storm-reader .storm-text{display:flex;flex-direction:column;gap:10px;min-height:0;min-width:0}
     #storm-reader .storm-visual{position:relative}
-    #storm-reader .storm-ppt{flex:1;min-height:0;padding:clamp(12px,.65vw,18px);display:grid;place-items:center;text-align:center;overflow:hidden}
+    #storm-reader .storm-ppt{flex:1;min-height:0;padding:clamp(12px,.65vw,18px);display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:center;text-align:center;overflow:hidden}
     #storm-reader .storm-ppt img{display:block;max-height:100%;max-width:100%;width:100%;height:100%;min-height:0;object-fit:contain;user-select:none}
     #storm-reader .storm-ppt[data-ppt-zoomed]{cursor:grab}
     #storm-reader .storm-ppt[data-ppt-panning]{cursor:grabbing}
@@ -447,8 +456,6 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     #storm-reader .storm-splitter{position:absolute;inset-block:0;right:calc(-1 * var(--storm-gap));width:var(--storm-gap);cursor:col-resize;touch-action:none;pointer-events:auto;display:grid;place-items:center}
     #storm-reader .storm-splitter::after{content:'';width:4px;height:36px;border-radius:4px;background:#9cb4d2}
     #storm-reader .storm-splitter:is(:hover,:focus-visible,[data-dragging])::after{background:#2352a9}
-    #storm-reader .storm-replay-link{padding:6px 10px;border:1px solid #d1dced;border-radius:7px;color:#23436e;text-decoration:none}
-    #storm-reader .storm-replay-link:hover{background:#ecf2ff}
     #storm-reader .storm-text{padding:clamp(14px,.8vw,22px);overflow:hidden;container-type:inline-size}
     #storm-reader .storm-content{flex:1;min-height:0;overflow:auto;padding-right:4px;overflow-wrap:anywhere}
     #storm-reader .storm-content p{font:inherit;color:inherit;white-space:pre-wrap}
@@ -456,9 +463,6 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     #storm-reader .storm-note-empty p{font-size:13px;color:#405674}
     #storm-reader .storm-course-intro{display:grid;justify-items:center;gap:8px}
     #storm-reader .storm-course-intro h3{font-size:1.13em}
-    #storm-reader .storm-course-intro button{margin-top:3px}
-    #storm-reader:has([data-storm=course-intro]:not([hidden])) [data-storm=batch]{display:none}
-    #storm-reader .storm-note-empty:has([data-storm=course-intro]:not([hidden])) [data-storm=explain]{border-color:transparent;background:transparent;color:#23436e}
     #storm-reader .storm-head{z-index:4}
     #storm-reader .storm-sync{position:relative;flex:none;margin:0;font-size:12px;line-height:1.45;border:1px solid #d8e2ef;border-radius:20px;padding:2px 8px;color:#344e6d}
     #storm-reader .storm-sync>summary{margin:0;padding:0;min-height:0;line-height:18px;white-space:nowrap}
@@ -478,25 +482,28 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     #storm-reader .storm-line .storm-translate{padding:3px 6px;border-color:transparent;color:#405674;white-space:nowrap}
     #storm-reader .storm-line .storm-translation{margin-top:4px;color:#405674;font-size:13px}
     #storm-reader .storm-reference{display:flex;gap:6px;flex-wrap:wrap;color:#506783;margin-top:7px}
-    #storm-reader .storm-summary{background:#eff4ff;color:#193664;border-radius:9px;padding:10px 12px;margin-bottom:8px}
-    #storm-reader .storm-summary-line{display:flex;align-items:baseline;gap:10px}
+    #storm-reader .storm-summary{color:#193664;padding:12px 0;margin-bottom:2px}
+    #storm-reader .storm-summary-line{display:grid;gap:5px}
     #storm-reader .storm-summary h3{flex:none;font-size:12px;font-weight:600;color:#405674}
-    #storm-reader .storm-summary .storm-topic{font-size:16px;font-weight:700;line-height:1.45}
+    #storm-reader .storm-summary .storm-topic{font-size:clamp(20px,4.2cqi,27px);font-weight:750;line-height:1.4}
     #storm-reader .storm-summary details{margin-top:7px;font-size:13px;color:#405674}
     #storm-reader .storm-summary details p{margin-top:4px}
     #storm-reader .storm-content summary{cursor:pointer}
-    #storm-reader .storm-note{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;column-gap:8px;padding:11px 0;border-bottom:1px solid #edf2f8}
-    #storm-reader .storm-note-copy{grid-column:1;min-width:0;line-height:1.7;user-select:text}
-    #storm-reader .storm-note-actions{grid-column:2;display:flex;gap:2px}
+    #storm-reader .storm-note{display:grid;grid-template-columns:minmax(0,1fr);row-gap:7px;padding:16px 0;border-bottom:1px solid #edf2f8}
+    #storm-reader .storm-note-copy{min-width:0;font-size:clamp(15px,2.75cqi,17px);line-height:1.85;user-select:text}
+    #storm-reader .storm-note-actions{justify-self:end;display:flex;gap:4px}
     #storm-reader .storm-note-actions button{display:grid;place-items:center;width:30px;height:30px;padding:0;border-color:transparent;background:transparent;color:#526c91;font-size:17px;line-height:1}
     #storm-reader .storm-note-actions button:hover,#storm-reader .storm-note-actions button[aria-expanded=true]{background:#edf3ff;border-color:#c8d7f0;color:#23436e}
     #storm-reader .storm-note-actions button:focus-visible{outline:2px solid #466cb2;outline-offset:1px}
+    #storm-reader .storm-summary + .storm-note{padding-top:0}
+    #storm-reader .storm-summary + .storm-note .storm-note-copy > p:first-child{padding:8px 12px;border-inline-start:3px solid #5378b2;background:#eff4ff;border-radius:0 7px 7px 0}
     #storm-reader .storm-refs{grid-column:1/-1;margin-top:9px;padding:1px 10px;border-inline-start:2px solid #a9c0e4;border-radius:0 7px 7px 0;background:#f4f7fc;color:#405674;font-size:13px}
     #storm-reader .storm-refs .storm-line{gap:7px;padding:5px 0;border-bottom-color:#e3ebf7}
     #storm-reader .storm-refs .storm-line:last-child{border-bottom:0}
     #storm-reader .storm-note-copy > *{margin-block:0}
-    #storm-reader .storm-note-copy > * + *{margin-block-start:12px}
-    #storm-reader .storm-note-copy :is(h2,h3,h4){font-size:1em;font-weight:750;color:#193664}
+    #storm-reader .storm-note-copy > * + *{margin-block-start:13px}
+    #storm-reader .storm-note-copy :is(h2,h3,h4){font-size:1.16em;line-height:1.45;font-weight:750;color:#193664}
+    #storm-reader .storm-note-copy :is(h2,h3,h4) + *{margin-block-start:7px}
     #storm-reader .storm-note-copy :is(ul,ol){padding-inline-start:1.5em}
     #storm-reader .storm-note-copy ul{list-style:disc}
     #storm-reader .storm-note-copy ol{list-style:decimal}
@@ -504,7 +511,9 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     #storm-reader .storm-note-copy li + li{margin-top:8px}
     #storm-reader .storm-note-copy li::marker{color:#345d97}
     #storm-reader .storm-note-copy strong{color:#193664;font-weight:700}
-    #storm-reader .storm-note-copy :is(.ai-math-block,.ai-table){overflow-x:auto}
+    #storm-reader .storm-note-copy :is(.ai-math-block,.ai-table,pre){overflow-x:auto}
+    #storm-reader .storm-note-copy .ai-math-block{padding:9px 12px;background:#f3f7fd;border-radius:7px}
+    #storm-reader .storm-note-copy blockquote{padding-inline-start:12px;border-inline-start:2px solid #a9c0e4;color:#405674}
     #storm-reader .storm-content > button{margin-top:12px}
     #storm-reader .storm-boundary{color:#81501a;font-size:12px;display:block}
     @media(max-width:820px){
@@ -623,7 +632,6 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
   const batchDialog=$('batch-dialog');
   let batchSetup=null, batchPlan=null, batchNotice='';
   const captionRequests=new Map();
-  const styleSetting='storm-reading-note-style-v1';
   let groupedSupported=false;
   const versions=new Map();
   const pageHashes=new Map();
@@ -817,7 +825,6 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     pendingBookmark=getValue?.(positionKey(snapshot.course),null);
     savedBookmark='';
     setReadingMode(true);
-    $('replay').href=win.location.href;
     nativePlaying=!!snapshot.video&&!snapshot.video.paused;
     pane.hidden=false;
     applyNotesWidth();
@@ -853,20 +860,19 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     const captions=paragraph?.related.length?paragraph.related:pageNow().cues;
     const transcript=captions.map(line=>'['+captionTime(line.start)+'] '+line.text).join('\n');
     const glossary=String(getGlossary?.()||'').trim().slice(0,1000);
-    const context=['课程：'+slide.title,'本次提问的课件：PPT 第 '+(slide.index+1)+' 页',
-      paragraph?.excerpt?'【优先回答的选中文字】\n'+paragraph.excerpt:'',
+    const quote=paragraph?(paragraph.excerpt||paragraph.text):'';
+    const context=[paragraph?'【'+(paragraph.excerpt?'选中文字':'讲稿原文')+'】\n'+quote:'',
+      '课程：'+slide.title,'课件页码：PPT 第 '+(slide.index+1)+' 页',
       glossary?'【本课程术语表】\n'+glossary:'',
       transcript?'【'+(paragraph?.related.length?'本段对应':'本页老师')+'原字幕】\n'+transcript.slice(0,5400)+(transcript.length>5400?'\n（字幕仅附前段。）':''):'',
-      paragraph?'【提问所指的整理稿第 '+paragraph.number+' 段】\n'+paragraph.text.slice(0,2000):'',
     ].filter(Boolean).join('\n');
     const onClose=restoreFocus=>{
       trigger.setAttribute('aria-expanded','false');
       if(opened&&restoreFocus)(trigger.isConnected?trigger:$('ask')).focus({preventScroll:true});
     };
-    const question=paragraph?(paragraph.excerpt?'请结合本页 PPT 和原字幕，讲解我选中的文字。':
-      '请结合本页 PPT 和原字幕，讲解这段讲稿的要点。'):'';
+    const question=paragraph?'请讲解第 '+(slide.index+1)+' 页讲稿第 '+paragraph.number+' 段'+(paragraph.excerpt?'中选中的文字。':'。'):'';
     if(openQuestion({slide,context,hasCaptions:captions.length>0,paragraph:paragraph?.number,excerpt:paragraph?.excerpt,
-      question,prompt:styleFor(mode==='raw'?noteMode:mode)?.preset,onClose}))
+      question,quote,prompt:notePrompt(mode==='raw'?noteMode:mode)?.preset,onClose}))
       trigger.setAttribute('aria-expanded','true');
   }
   function openNotes(nextMode,generate=false){
@@ -960,8 +966,10 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     prefetchTimer=setTimeout(()=>{
       if(!opened||account!==gateway.credential())return;
       if(prefetching){prefetchAgain=true;return;}
-      const style=mode!=='raw'?mode:noteMode!=='standard'?noteMode:preferredStyle().key;
-      const ids=[0,1,-1,2,-2].map(offset=>records(data?.pages[selected+offset])?.get(style))
+      const ids=[0,1,-1,2,-2].map(offset=>{
+        const page=data?.pages[selected+offset];
+        return page&&records(page)?.get(offset===0?noteMode:automaticNoteMode(page));
+      })
         .filter(record=>record?.state==='complete'&&record.id&&!noteCache.has(record.id)&&!pendingStatuses.has(record.id))
         .map(record=>record.id);
       if(!ids.length)return;
@@ -975,20 +983,13 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     },120);
   }
   function styleFor(key){return styles.find(style=>style.key===key);}
-  function preferredStyle(){
-    const saved=getValue?.(styleSetting,null);
-    if(saved)return styles.find(style=>style.preset?.scope===saved.scope&&style.preset?.id===saved.id)||standardStyle;
-    const globalMode=getValue?.('ai-learning-settings-v1',{})?.mode;
-    return styles.find(style=>style.preset?.id===globalMode&&globalMode)||standardStyle;
-  }
+  function notePrompt(key){return styleFor(key)||styles.find(style=>style.previousKey===key);}
   function chooseStyle(key,generate=false){
-    const style=styleFor(key);
-    if(style)setValue?.(styleSetting,style.preset?{scope:style.preset.scope,id:style.preset.id}:{id:'standard'});
     automaticVersion=false;
     openNotes(key,generate);
   }
   function automaticNoteMode(page=pageNow()){
-    const items=records(page), preferred=preferredStyle().key;
+    const items=records(page), preferred=standardStyle.key;
     if(batch&&(queuedFor(page)||items?.has(batch.style.key)))return batch.style.key;
     const versions=[...items?.values()||[]];
     const available=state=>items?.get(preferred)?.state===state?preferred:
@@ -998,13 +999,18 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
   function loadStyles(force=false){
     if(!account||catalogRequest||catalogLoaded&&!force)return catalogRequest;
     const owner=account;
-    const pending=Promise.resolve().then(()=>gateway.prompts.list()).then(async result=>{
+    const pending=Promise.resolve().then(()=>Promise.all([
+      gateway.prompts.list(), gateway.storm.noteFormat?.().catch(()=>undefined),
+    ])).then(async ([result,supportedFormat])=>{
       const catalog=result.prompts||[];
-      const mapped=await Promise.all(catalog.filter(item=>item.enabled!==false&&item.revision>0).map(async item=>({
-        key:await digest([item.scope,item.id,item.revision,item.label,item.prompt]),
-        label:item.label+' · v'+item.revision, option:item.label+' · v'+item.revision,
-        preset:{scope:item.scope,id:item.id,revision:item.revision},
-      })));
+      const format=supportedFormat==='reading-v2'?supportedFormat:undefined;
+      const mapped=await Promise.all(catalog.filter(item=>item.enabled!==false&&item.revision>0).map(async item=>{
+        const identity=[item.scope,item.id,item.revision,item.label,item.prompt];
+        const previousKey=await digest(identity);
+        const label=item.label+' · v'+item.revision+(format?' · 新版':'');
+        return {key:format?await digest([...identity,format]):previousKey,previousKey,label,option:label,format,
+          preset:{scope:item.scope,id:item.id,revision:item.revision}};
+      }));
       if(account===owner&&gateway.credential()===owner){
         styles=[standardStyle,...mapped];catalogLoaded=true;
         renderVersions();
@@ -1141,7 +1147,8 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       await loadStyles(true);
       if(!available())return;
       fillStyleSelect(select);
-      select.value=(styleFor(noteMode)?.preset?styleFor(noteMode):preferredStyle()).key;
+      const current=notePrompt(noteMode);
+      select.value=(current?.preset?current:styles.find(style=>style.preset)||standardStyle).key;
       status.textContent='';
       select.disabled=false;
       $('rewrite-start').disabled=false;
@@ -1262,7 +1269,6 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     const show=automaticVersion&&!batch&&!!versionKey&&!started&&matched.length>0;
     intro.hidden=!show;
     $('course-pages').textContent='可先整理已匹配原字幕的 '+matched.length+' 页。';
-    $('explain-hint').hidden=show;
   }
   function renderTopic(summary){
     const box=el('section','','storm-summary'), heading=el('div','','storm-summary-line');
@@ -1286,7 +1292,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
   function selectedNoteText(copy){
     const selection=shadow.getSelection?.()||doc.getSelection();
     if(!selection||selection.isCollapsed||!copy.contains(selection.anchorNode)||!copy.contains(selection.focusNode))return '';
-    return String(selection).trim().slice(0,1000);
+    return String(selection).trim();
   }
   function renderNote(state){
     const content=$('content');
@@ -1359,8 +1365,6 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       intro.hidden=true;
       pages.dataset.storm='course-pages';
       intro.append(el('h3','本课还没有 AI 整理稿'),pages);
-      const start=action('批量 AI 整理',()=>void openBatch(start),intro);
-      start.setAttribute('aria-haspopup','dialog');
       empty.append(intro);
     }
     const actionText={failed:'重试整理本页',paused:'继续整理本页'}[state.state]||'讲解此页';
@@ -1482,7 +1486,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
         renderRailStatus();
         if(still())renderNote({state:'running'});
       }
-      await readState(await gateway.storm.note({...input,terms,generate,preset:style.preset}));
+      await readState(await gateway.storm.note({...input,terms,generate,preset:style.preset,format:style.format}));
     }catch(error){failure(error);}
   }
   function changeMode(value,generate=false){
@@ -1514,26 +1518,29 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     if(index===selected||index<0||index>=data.pages.length){centerIndexPage();return;}
     pendingBookmark=null;
     selected=index;
-    if(mode!=='raw'&&catalogLoaded&&!styleFor(mode)&&!records(pageNow())?.has(mode))mode='standard';
     viewKey='';
     update(true);
   }
   function candidates(style){
-    return data?.pages.filter(page=>page.cues.length&&records(page)?.get(style.key)?.state!=='complete')||[];
+    return data?.pages.filter(page=>page.cues.length&&!['complete','running'].includes(records(page)?.get(style.key)?.state))||[];
   }
   function renderBatch(){
     const status=$('batch-status');
     const select=$('batch-prompt');
     if(!batch)fillStyleSelect(select);
     const style=styleFor(select.value)||standardStyle;
-    batchPlan=batch||batchSetup||!batchDialog.open?null:{style,pages:candidates(style)};
+    const eligible=candidates(style), current=pageNow();
+    const include=$('batch-include-current');
+    $('batch-current').hidden=!!batch||!!batchSetup||!eligible.includes(current);
+    batchPlan=batch||batchSetup||!batchDialog.open?null:{style,pages:eligible.filter(page=>include.checked||page!==current)};
     const count=batchPlan?.pages.length||0;
     const waiting=data?.pages.filter(page=>!page.cues.length).length||0;
     const estimate=count?'准备整理 '+count+' 页。最多使用 '+count+' 次 AI 问答额度。':
-      data?.pages.some(page=>page.cues.length)?'当前提示词下，已匹配原字幕的页面均已完成。':'等学校字幕与课件匹配后可以开始整理。';
+      eligible.length?'当前页已排除，暂无其他待整理页。':
+      data?.pages.some(page=>page.cues.length)?'当前提示词下，暂无需要提交的页面。':'等学校字幕与课件匹配后可以开始整理。';
     const unmatched=waiting?'另有 '+waiting+' 页暂未匹配到原字幕，匹配后可整理。':'';
     const message=batchSetup?'正在读取提示词和已有讲稿…':
-      batch?batchMessage:[batchMessage,batchNotice,estimate,unmatched].filter(Boolean).join(' ');
+      batch?batchMessage:[batchMessage,batchNotice,estimate,unmatched].filter(Boolean).join('\n');
     if(status.textContent!==message)status.textContent=message;
     renderVersions();
     select.disabled=!!batch||!!batchSetup;
@@ -1558,6 +1565,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     const request={owner:account,route:routeKey};
     batchSetup=request;
     batchNotice='';
+    $('batch-include-current').checked=true;
     batchDialog.showModal();
     renderBatch();
     const [catalog,savedVersions,grouped]=await Promise.allSettled([loadStyles(true),refreshVersions(),gateway.storm.grouped()]);
@@ -1570,7 +1578,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     ].filter(Boolean).join(' ');
     const select=$('batch-prompt');
     fillStyleSelect(select);
-    select.value=styleFor(noteMode)?.preset?noteMode:preferredStyle().key;
+    select.value=standardStyle.key;
     renderBatch();
   }
   function finishBatchQueue(work,message){
@@ -1602,7 +1610,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       queue:new Map(pages.map(page=>[page.index,pageKey(pageInput(page))])),cancelled:false};
     batch=work;
     batchMessage='正在准备本次整理…';
-    if(mode!=='raw'&&(queuedFor(pageNow())||records(pageNow())?.has(style.key))){
+    if(mode!=='raw'&&automaticVersion&&queuedFor(pageNow())){
       automaticVersion=false;
       changeMode(style.key);
     }
@@ -1643,14 +1651,14 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       batchMessage='正在提交 '+group.length+' 页，已处理 '+work.done+' / '+work.total+' 页。';
       renderBatch();
       try{
-        const payload={lesson:work.course,preset:style.preset,
+        const payload={lesson:work.course,preset:style.preset,format:style.format,
           pages:group.map(entry=>({page:entry.input.page,cues:entry.input.cues,terms:entry.terms}))};
         if(group.length>1&&JSON.stringify(payload).length>9500)
           throw Object.assign(Error('这组字幕较长，正在拆分。'),{code:'storm_group_too_long'});
         if(group.length===1&&(input.cues.length>500||JSON.stringify(payload).length>36000))
           throw Object.assign(Error('本页原字幕超出单次整理长度。'),{code:'storm_input_too_long'});
         const states=group.length===1
-          ?[await gateway.storm.note({...input,terms,generate:true,preset:style.preset})]
+          ?[await gateway.storm.note({...input,terms,generate:true,preset:style.preset,format:style.format})]
           :await gateway.storm.batch(payload);
         if(!Array.isArray(states)||states.length!==group.length)throw Error('没有收到完整的整理状态，可重新打开后查询。');
         for(let index=0;index<group.length;index++){
@@ -1839,6 +1847,11 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     const page=pageNow(), pageIdentity=JSON.stringify(page?slideBookmark(page):null);
     pptView.setPage(snapshot.course,page?pageIdentity:'');
     const samePage=pageIdentity===viewPage;
+    if(!samePage){
+      automaticVersion=true;
+      noteMode=automaticNoteMode(page);
+      if(mode!=='raw')mode=noteMode;
+    }
     const key=pageViewKey(pageIdentity);
     const courseTitle=$('course');
     courseTitle.textContent=courseTitle.title=snapshot.title;
@@ -1906,7 +1919,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
   function quiet(event){if(opened)event.currentTarget.pause();}
   $('image').hidden=true;
   $('image-empty').textContent='等待学校 PPT 画面';
-  $('image').onerror=()=>{$('image').hidden=true;$('image-empty').hidden=false;$('image-empty').textContent='PPT 图片暂不可用，可点重读资料。';};
+  $('image').onerror=()=>{$('image').hidden=true;$('image-empty').hidden=false;$('image-empty').textContent='PPT 图片暂不可用，请刷新页面后重试。';};
   $('image').onload=()=>{$('image').hidden=false;$('image-empty').hidden=true;};
   entry.onclick=show;
   entry.style.cssText='appearance:none;display:inline-flex;align-items:center;vertical-align:middle;margin-inline:10px;padding:3px 10px;height:28px;border:1px solid #839fc9;border-radius:6px;color:#fff;background:#284f89;font:600 13px/1 system-ui,sans-serif;white-space:nowrap;cursor:pointer';
@@ -1933,6 +1946,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
   $('ask').onclick=()=>showQuestion($('ask'));
   $('batch').onclick=()=>void openBatch();
   $('batch-prompt').onchange=()=>{batchMessage='';renderBatch();};
+  $('batch-include-current').onchange=renderBatch;
   $('batch-start').onclick=()=>void startBatch();
   $('batch-stop').onclick=stopBatch;
   $('batch-close').onclick=()=>batchDialog.close();
@@ -1975,7 +1989,6 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       pick(target,true);
     });
   },{passive:false});
-  $('sources').onclick=()=>{const image=$('image');image.removeAttribute('src');loadSources();update(true);};
   doc.addEventListener('keydown',event=>{
     if(!opened||event.defaultPrevented||event.key!=='Tab'||event.altKey||event.ctrlKey||event.metaKey)return;
     const layers=['ai-learning','ai-questions','ai-capture-session','ai-selection-menu','ai-image-viewer','ai-crop',

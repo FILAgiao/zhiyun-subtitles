@@ -64,6 +64,8 @@ class StormNotesTests(unittest.TestCase):
         prompt = self.events[0]['input'][0]['content']
         self.assertIn('最多 24 个字', prompt)
         self.assertIn('Markdown 的 **加粗**', prompt)
+        self.assertIn('普通整理的正文写成 Markdown 纲要', prompt)
+        self.assertIn('每个 paragraphs 项只收纳一个小主题及其字幕引用', prompt)
         usage = self.call('/v1/me', method='GET')[2]['usage']
         self.assertEqual((usage['requests'], usage['storm_pages'], usage['total_tokens']), (1, 1, 120))
         copy = Gateway(self.gateway.path, self.upstream)
@@ -112,18 +114,28 @@ class StormNotesTests(unittest.TestCase):
         self.assertEqual(self.call(NOTE_PATH, self.input | {'generate':False})[2]['id'], plain['id'])
         first = self.await_state(self.call(NOTE_PATH, self.input | {'preset':selection})[2]['id'], 'complete')
         self.assertIn('用条理清楚的复习口吻', self.events[-1]['input'][0]['content'])
+        self.assertNotIn('普通整理的正文写成 Markdown 纲要', self.events[-1]['input'][0]['content'])
         self.assertNotEqual(first['id'], plain['id'])
         self.assertEqual(self.call(NOTE_PATH, self.input | {'terms':'新 OCR 术语'})[2]['id'], plain['id'])
         self.assertEqual(self.call(NOTE_PATH, self.input | {'preset':selection})[2]['id'], first['id'])
+        improved_input = self.input | {'preset':selection, 'format':'reading-v2'}
+        self.assertEqual(self.call(NOTE_PATH, improved_input | {'generate':False})[2]['state'], 'missing')
+        improved = self.await_state(self.call(NOTE_PATH, improved_input)[2]['id'], 'complete')
+        self.assertNotEqual(improved['id'], first['id'])
+        self.assertEqual(improved['label'], '我的复习稿 · v1 · 新版')
+        instructions = self.events[-1]['input'][0]['content']
+        self.assertIn('叙述人称、语气、组织顺序、类比方式和展开详略', instructions)
+        self.assertLess(instructions.index('用条理清楚的复习口吻'), instructions.index('## 小标题'))
+        self.assertEqual(self.call(NOTE_PATH, improved_input)[2]['id'], improved['id'])
         self.call('/v1/prompts/save', {'id':preset['id'],'label':'我的复习稿','prompt':'换一种说明方式。','revision':1})
         self.fails(409, lambda:self.call(NOTE_PATH,self.input | {'preset':selection}))
         second = self.await_state(self.call(NOTE_PATH, self.input | {'preset':selection | {'revision':2}})[2]['id'], 'complete')
         self.call('/v1/prompts/delete', {'id':preset['id'],'revision':2})
         key = stable_hash([self.input[field] for field in ('lesson','page','cues')])
         versions = self.call(PAGES_PATH, {'pages':[key]})[2]['pages'][key]
-        self.assertEqual({row['id'] for row in versions}, {plain['id'],first['id'],second['id']})
+        self.assertEqual({row['id'] for row in versions}, {plain['id'],first['id'],improved['id'],second['id']})
         self.assertEqual(self.call(STATUS_PATH, {'id':first['id']})[2]['label'],'我的复习稿 · v1')
-        self.assertEqual(self.call('/v1/me', method='GET')[2]['usage']['requests'],3)
+        self.assertEqual(self.call('/v1/me', method='GET')[2]['usage']['requests'],4)
 
     def test_one_model_call_settles_only_the_successful_pages_and_reuses_them(self):
         self.prepare()
@@ -145,8 +157,9 @@ class StormNotesTests(unittest.TestCase):
         self.assertEqual(len(self.events),1)
         prompt = self.events[0]['input'][0]['content']
         self.assertIn('最多 24 个字', prompt)
+        self.assertIn('普通整理的正文写成 Markdown 纲要', prompt)
         self.assertIn('**学习率**决定更新步长', prompt)
-        self.assertIn('可沿用同一例子和术语', prompt)
+        self.assertIn('每页稿件都要能单独阅读', prompt)
         self.assertIn('只引用同一页的字幕', prompt)
         self.assertEqual(len(json.loads(self.events[0]['input'][-1]['content'])['pages']),3)
         usage = self.call('/v1/me', method='GET')[2]['usage']

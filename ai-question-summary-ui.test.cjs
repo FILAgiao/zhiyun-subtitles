@@ -153,7 +153,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     // Legacy records do not have a saved title and must keep working with old replies.
     const legacyQuestion = '旧记录中的非常长的问题：我想知道模板与继承各自有什么适用场景，并保留搜索末尾独特关键词';
     await page.evaluate(legacyQuestion => {
-      const text = JSON.stringify({ explanation: '旧版回答，仍可继续追问。\n\n第二段。' });
+      const text = JSON.stringify({ text_block: ['旧版回答，仍可继续追问。','第二段。'] });
       values['ai-question-v1:legacy'] = {
         history: [{ role: 'user', text: legacyQuestion }, { role: 'assistant', text }],
         source: '截图提问', course: '程序设计 · 多态与继承', origin: 'summary-course', lastAnswer: { text }
@@ -166,7 +166,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.equal(await records.locator('strong').textContent(), short(legacyQuestion));
     await records.click();
     assert.match(await log.textContent(), /旧版回答/);
-    assert.doesNotMatch(await log.textContent(), /explanation|\\n/);
+    assert.doesNotMatch(await log.textContent(), /text_block|\\n/);
     await send('现在换一个例子', 6);
     assert.match(await page.evaluate(() => exchanges[5].body.input[0].content), /首行只写/);
     assert.equal(await page.evaluate(() => exchanges[5].body.input.find(turn => turn.role === 'assistant').content), '旧版回答，仍可继续追问。\n\n第二段。');
@@ -199,12 +199,15 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.equal(state.saved.lastAnswer.text, screenshotAnswer);
 
     await send('再解释第二段', 8);
-    await page.evaluate(() => {
-      emit('```json\n' + JSON.stringify({ explanation: '这是追问。\n\n这是补充。' }) + '\n```');
-      finish();
-    });
+    const supplement = '这是补充，包含'+'课程细节'.repeat(135)+'。';
+    const textBlocks = '```json\n'+JSON.stringify({text_block:['这是追问。',supplement]})+'\n```';
+    await page.evaluate(text => emit(text), textBlocks.slice(0,-6));
+    await page.waitForTimeout(110);
+    assert.equal(await screenshotReply.count(),1);
+    assert.doesNotMatch(await log.textContent(),/text_block/);
+    await page.evaluate(text => {emit(text);finish();},textBlocks.slice(-6));
     await idle();
-    assert.deepEqual(await screenshotReply.last().locator('p').allTextContents(), ['这是追问。', '这是补充。']);
+    assert.deepEqual(await screenshotReply.last().locator('p').allTextContents(), ['这是追问。', supplement]);
 
     await host.locator('#ai-questions-back').click();
     await host.locator('#ai-questions-search').fill('');

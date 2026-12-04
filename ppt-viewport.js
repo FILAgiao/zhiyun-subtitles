@@ -32,34 +32,38 @@ function mount({viewport,image,controls,getValue,setValue}){
   const initialLabel=viewport.getAttribute('aria-label');
   let state=fit(),course='',page='',key='',drag=null,shown={x:0,y:0,width:0,height:0};
 
-  function geometry(){
+  let lastAspect=0;
+  function geometry(ratio){
     const width=image.clientWidth,height=image.clientHeight;
-    const ratio=image.naturalWidth/image.naturalHeight;
     const fitWidth=Math.min(width,height*ratio),fitHeight=fitWidth/ratio;
     const zoom=state.zoom/minZoom;
     return {width:fitWidth,height:fitHeight,
       maxX:Math.abs(fitWidth*zoom-width)/2,maxY:Math.abs(fitHeight*zoom-height)/2};
   }
   function render(){
-    const ready=!!page&&image.naturalWidth>0;
-    const zoomed=ready&&state.zoom>minZoom;
-    viewport.toggleAttribute('data-ppt-zoomed',zoomed);
-    if(zoomed)viewport.setAttribute('aria-label','PPT 画布，拖动调整查看位置，双击适应整页');
+    const ready=!!page&&image.naturalWidth>0&&image.naturalHeight>0;
+    if(ready)lastAspect=image.naturalWidth/image.naturalHeight;
+    const zoomed=!!page&&state.zoom>minZoom;
+    const canPan=ready&&zoomed;
+    viewport.toggleAttribute('data-ppt-zoomed',canPan);
+    if(canPan)viewport.setAttribute('aria-label','PPT 画布，拖动调整查看位置，双击适应整页');
     else if(initialLabel)viewport.setAttribute('aria-label',initialLabel);
     else viewport.removeAttribute('aria-label');
-    image.style.transform='';
-    if(zoomed){
-      const {width,height,maxX,maxY}=geometry();
+    // The scale is known before the next image loads. Only pan bounds need its aspect ratio.
+    let transform=zoomed?'scale('+state.zoom/minZoom+')':'';
+    if(zoomed&&lastAspect){
+      const {width,height,maxX,maxY}=geometry(lastAspect);
       const x=clamp(state.x*width,-maxX,maxX),y=clamp(state.y*height,-maxY,maxY);
       shown={x,y,width,height,maxX,maxY};
-      image.style.transform='translate('+x+'px, '+y+'px) scale('+state.zoom/minZoom+')';
+      transform='translate('+x+'px, '+y+'px) '+transform;
     }
+    image.style.transform=transform;
     range.value=state.zoom;
     range.setAttribute('aria-valuetext',state.zoom+'%');
     scale.textContent=state.zoom+'%';
     range.disabled=!ready;
     remember.disabled=!key;
-    less.disabled=reset.disabled=!zoomed;
+    less.disabled=reset.disabled=!canPan;
     more.disabled=!ready||state.zoom===maxZoom;
   }
   function save(){
@@ -74,6 +78,7 @@ function mount({viewport,image,controls,getValue,setValue}){
       if(viewport.hasPointerCapture(id))viewport.releasePointerCapture(id);
     }
     const fallback=win.location.pathname+win.location.search+win.location.hash;
+    if(course!==lesson)lastAspect=0;
     course=lesson;
     page=next;
     key=lesson?'ppt-viewport-v1:'+(lesson.startsWith('[null,null,')?fallback:lesson):'';

@@ -33,7 +33,7 @@ try:
     from .operations_api import OperationsMixin, migrate_operations
     from .analytics_api import AnalyticsMixin, migrate_analytics
     from .speech_stream import SpeechStreams
-    from .storm_notes import StormNotesMixin, migrate_storm_notes, NOTE_PATH as STORM_NOTE_PATH, STATUS_PATH as STORM_STATUS_PATH, PAGES_PATH as STORM_PAGES_PATH
+    from .storm_notes import StormNotesMixin, migrate_storm_notes, NOTE_FORMAT as STORM_NOTE_FORMAT, NOTE_PATH as STORM_NOTE_PATH, STATUS_PATH as STORM_STATUS_PATH, PAGES_PATH as STORM_PAGES_PATH
 except ImportError:
     from admin_api import AdminMixin, Fault, GRANT_FIELDS, PASSWORD_REQUIREMENTS, migrate, translation_limit, valid_new_password
     from prompt_api import PromptMixin, migrate_prompts
@@ -43,7 +43,7 @@ except ImportError:
     from operations_api import OperationsMixin, migrate_operations
     from analytics_api import AnalyticsMixin, migrate_analytics
     from speech_stream import SpeechStreams
-    from storm_notes import StormNotesMixin, migrate_storm_notes, NOTE_PATH as STORM_NOTE_PATH, STATUS_PATH as STORM_STATUS_PATH, PAGES_PATH as STORM_PAGES_PATH
+    from storm_notes import StormNotesMixin, migrate_storm_notes, NOTE_FORMAT as STORM_NOTE_FORMAT, NOTE_PATH as STORM_NOTE_PATH, STATUS_PATH as STORM_STATUS_PATH, PAGES_PATH as STORM_PAGES_PATH
 
 def month(): return time.strftime('%Y-%m',time.gmtime())
 def digest(value): return hashlib.sha256(value.encode()).hexdigest()
@@ -189,7 +189,7 @@ class Gateway(AdminMixin, PromptMixin, StudyMixin, OperationsMixin, AnalyticsMix
         self.speech_streams=SpeechStreams(self)
     def capabilities(self):
         return {'web_search':os.environ.get('ALLOW_WEB_SEARCH')=='1',
-                'api_versions':[1],'learning_jobs':True,'storm_reading':True,'storm_reading_styles':True,'storm_grouped_notes':True,'speech_requires_login':True,
+                'api_versions':[1],'learning_jobs':True,'storm_reading':True,'storm_reading_styles':True,'storm_grouped_notes':True,'storm_note_format':STORM_NOTE_FORMAT,'speech_requires_login':True,
                 'analytics':True,'prompt_catalog':True,'membership':True,'guest_speech':False,'graceful_shutdown':True,
                 'speech_stream':self.speech_streams.configured(),'speech_stream_pcm':True,'ppt_cloud_ocr':ppt_ocr.configured(),
                 'study_clips':True,'study_clip_limits':self.clip_limits(),'study_sync':True,'email_registration':True,'mail_configured':self.study_capabilities()['mail_configured'],'attendance_reminders':True,'attendance_evidence':True,'attendance_replay_mail':True,

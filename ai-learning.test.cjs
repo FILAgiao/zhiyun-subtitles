@@ -164,6 +164,25 @@ test('unpacks screenshot replies without changing Markdown or unrelated JSON',()
  assert.equal(ai.splitLearningReply(header,{final:true,summarize:false}).text,header);
 });
 
+test('Text block replies render as Markdown with paragraph breaks',()=>{
+ const blocks=['后门路径由指向处理变量的箭头进入。','**第二段**保留公式 $\\beta$。'.repeat(40)];
+ const body=JSON.stringify({text_block:blocks});
+ const text=blocks.join('\n\n');
+ const header='{"title":"后门路径"}\n';
+ for(const [raw,title] of [[body,''],['```json\n'+body+'\n```',''],[header+body,'后门路径']]){
+  for(let i=1;i<raw.length;i++){
+   const parsed=ai.splitLearningReply(raw.slice(0,i));
+   assert.ok(parsed.text===''||parsed.text===text);
+  }
+  assert.deepEqual(ai.splitLearningReply(raw,{final:true}),{title,text});
+ }
+ const titled=JSON.stringify({title:'后门路径',text_block:blocks},null,2);
+ assert.deepEqual(ai.splitLearningReply(titled,{final:true}),{title:'后门路径',text});
+ for(const raw of ['{"text_block":[42]}','{"text_block":["示例"],"id":42}','{"example":"text_block"}']){
+  assert.equal(ai.splitLearningReply(raw,{final:true}).text,raw);
+ }
+});
+
 test('Question titles remain short, single-line and Unicode-safe',()=>{
  assert.equal(ai.questionTitle('  梯度\n  下降\t原理  '),'梯度 下降 原理');
  assert.equal(ai.questionTitle('😀'.repeat(30)),'😀'.repeat(24)+'…');
