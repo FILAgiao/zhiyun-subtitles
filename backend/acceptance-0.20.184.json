@@ -1,0 +1,25 @@
+{
+  "version": "0.20.184",
+  "backup": "/opt/zhiyun-gateway/backend/.rollback-release-0.20.184-20261207T122458Z",
+  "database_backup": "/data/gateway-before-0.20.184-20261207T122458Z.sqlite3",
+  "previous_container": "zhiyun-gateway-before-20261207T122458Z",
+  "health": "ok",
+  "storm_note_format": "reading-v3",
+  "public_files": {
+    "extension.zip": {
+      "version": "0.20.184",
+      "bytes": 2217167,
+      "sha256": "d0b3b9e2a4b9fb040522b751b837f2761906ce807922f53cbf1178a6e25addec"
+    }
+  },
+  "server_files": {
+    "storm_notes.py": "4ef6e94e712f51468b1bbd829b0dbc8f38f2459d591ee0c6c3913e248603b7f4",
+    "install.user.js": "86435a53a34131a81c6fef958d6b7b4ea9042e96aa538ec5dabeb482fdfb23ef",
+    "install.meta.js": "ef1797073f5ed34d4b954544bec1aa5a84b108808e2e40404ac79ab175c27608"
+  },
+  "public_installer_http_status": {
+    "install.user.js": 401,
+    "install.meta.js": 401
+  },
+  "url": "https://47.77.182.216.sslip.io/gateway/extension.zip"
+}

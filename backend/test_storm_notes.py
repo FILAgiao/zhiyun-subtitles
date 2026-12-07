@@ -6,7 +6,7 @@ import unittest
 from backend import test_server as fixture
 from backend.analytics_api import day_of
 from backend.server import Gateway
-from backend.storm_notes import NOTE_PATH, PAGES_PATH, STATUS_PATH, stable_hash
+from backend.storm_notes import NOTE_FORMAT, NOTE_PATH, PAGES_PATH, STATUS_PATH, stable_hash
 
 
 class StormNotesTests(unittest.TestCase):
@@ -123,9 +123,6 @@ class StormNotesTests(unittest.TestCase):
         improved = self.await_state(self.call(NOTE_PATH, improved_input)[2]['id'], 'complete')
         self.assertNotEqual(improved['id'], first['id'])
         self.assertEqual(improved['label'], '我的复习稿 · v1 · 新版')
-        instructions = self.events[-1]['input'][0]['content']
-        self.assertIn('叙述人称、语气、组织顺序、类比方式和展开详略', instructions)
-        self.assertLess(instructions.index('用条理清楚的复习口吻'), instructions.index('## 小标题'))
         self.assertEqual(self.call(NOTE_PATH, improved_input)[2]['id'], improved['id'])
         self.call('/v1/prompts/save', {'id':preset['id'],'label':'我的复习稿','prompt':'换一种说明方式。','revision':1})
         self.fails(409, lambda:self.call(NOTE_PATH,self.input | {'preset':selection}))
@@ -136,6 +133,91 @@ class StormNotesTests(unittest.TestCase):
         self.assertEqual({row['id'] for row in versions}, {plain['id'],first['id'],improved['id'],second['id']})
         self.assertEqual(self.call(STATUS_PATH, {'id':first['id']})[2]['label'],'我的复习稿 · v1')
         self.assertEqual(self.call('/v1/me', method='GET')[2]['usage']['requests'],4)
+
+    def test_short_drama_and_personal_style_reach_model_without_outline_rules(self):
+        self.prepare()
+        self.release.set()
+        with self.gateway.db() as db:
+            db.execute('UPDATE grants SET requests=8 WHERE user=1')
+            db.execute('''INSERT INTO prompt_templates(app,owner,id,label,prompt,revision,enabled,updated)
+                VALUES('zhiyun-subtitles',0,'short-drama','短剧模式',?,1,1,0)''',
+                ('用角色「同学甲」「同学乙」对话，写出提问、误会和解答。',))
+        personal_text = '用反向采访整理，用「提问：」「回答：」开头。'
+        personal = self.call('/v1/prompts/save', {'label':'采访', 'prompt':personal_text, 'revision':0})[2]
+        drama = {'scope':'official', 'id':'short-drama', 'revision':1}
+        interview = {'scope':'personal', 'id':personal['id'], 'revision':1}
+        plain = self.await_state(self.call(NOTE_PATH, self.input)[2]['id'], 'complete')
+        legacy = self.await_state(self.call(NOTE_PATH, self.input | {'preset':drama,'format':'reading-v2'})[2]['id'], 'complete')
+        prior_input = self.input | {'preset':drama,'format':'reading-v3'}
+        prior = self.await_state(self.call(NOTE_PATH, prior_input)[2]['id'], 'complete')
+        capabilities = self.call('/v1/me', method='GET')[2]['capabilities']
+        self.assertEqual(capabilities['storm_note_format'], 'reading-v3')
+        self.assertEqual(capabilities['storm_note_format_latest'], NOTE_FORMAT)
+        self.assertIn('普通整理的正文写成 Markdown 纲要', self.events[0]['input'][0]['content'])
+        for preset, style_text in [(drama,'用角色「同学甲」「同学乙」对话，写出提问、误会和解答。'),
+                                   (interview,personal_text)]:
+            request = self.input | {'preset':preset, 'format':NOTE_FORMAT}
+            status, _, job = self.call(NOTE_PATH, request)
+            self.assertEqual(status, 202)
+            finished = self.await_state(job['id'], 'complete')
+            self.assertNotIn(finished['id'], (plain['id'],legacy['id'],prior['id']))
+            system, transcript = self.events[-1]['input']
+            self.assertEqual(transcript, self.events[0]['input'][1])
+            self.assertIn(style_text, system['content'])
+            self.assertIn('不能用整段原字幕代替讲稿', system['content'])
+            self.assertIn('每次发言单独换行', system['content'])
+            for default_rule in ('Markdown 纲要', '## 小标题', '并列观点用无序列表'):
+                self.assertNotIn(default_rule, system['content'])
+            self.assertIn('只引用实际存在的本页字幕编号', system['content'])
+            before = len(self.events)
+            self.assertEqual(self.call(NOTE_PATH, request)[2]['id'], finished['id'])
+            self.assertEqual(len(self.events), before)
+        self.assertEqual(self.call(STATUS_PATH, {'id':legacy['id']})[2]['label'], '短剧模式 · v1 · 新版')
+        self.assertEqual(self.call(NOTE_PATH, prior_input)[2], prior)
+
+        pages = [{'page':str(index), 'cues':self.input['cues'], 'terms':self.input['terms']}
+                 for index in (2,3)]
+        _, _, grouped = self.call(NOTE_PATH, {'lesson':self.input['lesson'], 'pages':pages,
+                                             'preset':interview,'format':NOTE_FORMAT})
+        self.await_state(grouped['results'][0]['id'], 'complete')
+        group_prompt = self.events[-1]['input'][0]['content']
+        self.assertIn(personal_text, group_prompt)
+        self.assertIn('每次发言单独换行', group_prompt)
+        self.assertIn('分别写成两个 paragraphs 项', group_prompt)
+        self.assertIn('只引用同一页的字幕', group_prompt)
+        self.assertNotIn('**学习率**决定更新步长', group_prompt)
+
+    def test_historical_presets_use_distinct_prompts_and_saved_versions(self):
+        self.prepare()
+        self.release.set()
+        with self.gateway.db() as db:
+            db.execute('UPDATE grants SET requests=4 WHERE user=1')
+        choices = self.call('/v1/me', method='GET')[2]['capabilities']['storm_historical_presets']
+        self.assertEqual([item['label'] for item in choices], ['原话讲稿（143）', '重点讲稿（149）'])
+        first, second = ({'scope': 'historical', 'id': item['id'], 'revision': item['revision']} for item in choices)
+        _, _, first_job = self.call(NOTE_PATH, self.input | {'preset': first})
+        first_note = self.await_state(first_job['id'], 'complete')
+        first_prompt = self.events[-1]['input'][0]['content']
+        self.assertIn('summary 是一到三句中文', first_prompt)
+        self.assertIn('去掉明显口头填充', first_prompt)
+        self.assertNotIn('最多 24 个字', first_prompt)
+
+        pages = [{key: self.input[key] for key in ('page', 'cues', 'terms')}]
+        pages.append({'page': '2:80', 'cues': ['第二页原话。'], 'terms': ''})
+        _, _, grouped = self.call(NOTE_PATH, {'lesson': self.input['lesson'], 'pages': pages, 'preset': second})
+        second_note = self.await_state(grouped['results'][0]['id'], 'complete')
+        second_prompt = self.events[-1]['input'][0]['content']
+        self.assertIn('优先 6 到 18 个字，最多 24 个字', second_prompt)
+        self.assertIn('**加粗**', second_prompt)
+        self.assertIn('只引用同一页的字幕', second_prompt)
+        self.assertNotIn('Markdown 纲要', second_prompt)
+        self.assertNotEqual(first_note['id'], second_note['id'])
+        self.assertEqual([first_note['label'], second_note['label']], [item['label'] for item in choices])
+        key = stable_hash([self.input['lesson'], self.input['page'], self.input['cues']])
+        saved = self.call(PAGES_PATH, {'pages': [key]})[2]['pages'][key]
+        self.assertEqual({item['style'] for item in saved}, {first['id'], second['id']})
+        self.assertEqual(self.call(NOTE_PATH, self.input | {'preset': first})[2], first_note)
+        self.assertEqual(len(self.events), 2)
 
     def test_one_model_call_settles_only_the_successful_pages_and_reuses_them(self):
         self.prepare()

@@ -189,7 +189,9 @@ class Gateway(AdminMixin, PromptMixin, StudyMixin, OperationsMixin, AnalyticsMix
         self.speech_streams=SpeechStreams(self)
     def capabilities(self):
         return {'web_search':os.environ.get('ALLOW_WEB_SEARCH')=='1',
-                'api_versions':[1],'learning_jobs':True,'storm_reading':True,'storm_reading_styles':True,'storm_grouped_notes':True,'storm_note_format':STORM_NOTE_FORMAT,'speech_requires_login':True,
+                'api_versions':[1],'learning_jobs':True,'storm_reading':True,'storm_reading_styles':True,'storm_grouped_notes':True,
+                'storm_note_format':'reading-v3','storm_note_format_latest':STORM_NOTE_FORMAT,
+                'storm_historical_presets':self.storm_historical_presets(),'speech_requires_login':True,
                 'analytics':True,'prompt_catalog':True,'membership':True,'guest_speech':False,'graceful_shutdown':True,
                 'speech_stream':self.speech_streams.configured(),'speech_stream_pcm':True,'ppt_cloud_ocr':ppt_ocr.configured(),
                 'study_clips':True,'study_clip_limits':self.clip_limits(),'study_sync':True,'email_registration':True,'mail_configured':self.study_capabilities()['mail_configured'],'attendance_reminders':True,'attendance_evidence':True,'attendance_replay_mail':True,

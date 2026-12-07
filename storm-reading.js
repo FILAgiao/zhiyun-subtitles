@@ -281,6 +281,20 @@ function readingMarkdown(text){
   }).join('\n');
 }
 
+function customNoteSections(paragraph){
+  const {text,cues}=paragraph;
+  // Keep structural Markdown and conversations together so their formatting is preserved.
+  const structured=/(?:^|\n)[ \t]*(?:[#>|]|[-+*][ \t]|\d+[.)][ \t]|---|~~~|\*\*\*)/u;
+  if(structured.test(text)||/[\x60$\\]/u.test(text))return [paragraph];
+  const lines=text.trim().split(/\r?\n/u);
+  const dialogue=/^\s*(?:\*\*)?(?!第[一二三四五六七八九十百\d])[^，。！？：:*\n]{1,12}[:：](?:\*\*)?/u;
+  if(lines.filter(line=>dialogue.test(line)).length>=2)return [paragraph];
+  const boundary=/(?<=[。！？；])[ \t]*(?=(?:\*\*)?第[一二三四五六七八九十百\d]{1,4}(?:个|项|种|类|点|步|是|[、：:]))/u;
+  const sections=lines.flatMap(line=>line.split(boundary)).map(part=>part.trim()).filter(Boolean);
+  if(sections.length<2)return [paragraph];
+  return sections.map(text=>({text,cues,sharedCues:true}));
+}
+
 function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClose, getValue, setValue,
   openQuestion, closeAssistant, translateCaption, getGlossary, launcher}){
   const doc=shadow.ownerDocument;
@@ -315,7 +329,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       <section class="storm-visual" aria-label="PPT 原图">
         <figure class="storm-ppt" data-storm="ppt"><img data-storm="image" alt="" draggable="false"><figcaption data-storm="image-empty"></figcaption></figure>
         <div class="storm-pager">
-          <button type="button" data-storm="previous">上一页</button><span data-storm="page"></span><button type="button" data-storm="next">下一页</button>
+          <button type="button" data-storm="previous" aria-keyshortcuts="ArrowUp" title="上一页（↑）">上一页</button><span data-storm="page"></span><button type="button" data-storm="next" aria-keyshortcuts="ArrowDown" title="下一页（↓）">下一页</button>
           <div data-storm="ppt-controls"></div>
         </div>
         <div class="storm-splitter" data-storm="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整讲稿栏宽度" aria-controls="storm-notes"></div>
@@ -547,7 +561,8 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     return [Math.floor(seconds/60),seconds%60].map(part=>String(part).padStart(2,'0')).join(':');
   };
   let opened=false, course='', selected=0, mode='standard', noteMode='standard', data=null, source=null, viewKey='', viewPage='', video=null;
-  let automaticVersion=true;
+  let automaticVersion=true, preferredVersion=null;
+  const selectedVersions=new Map();
   let lastImage='', pendingOpen=false, pendingBookmark=null, savedBookmark='';
   let generation=0, timer=0, stoppedAt=0, account='', nativePlaying=false;
   let activeFocus=null, headerAttached=false, nextHeaderCheck=0, routeKey='';
@@ -818,6 +833,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     opened=true;
     automaticVersion=true;
     mode='standard';
+    viewPage='';
     shadow.host.setAttribute('data-storm-reading','');
     versionKey='';
     activeFocus=shadow.activeElement||doc.activeElement;
@@ -861,10 +877,12 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     const transcript=captions.map(line=>'['+captionTime(line.start)+'] '+line.text).join('\n');
     const glossary=String(getGlossary?.()||'').trim().slice(0,1000);
     const quote=paragraph?(paragraph.excerpt||paragraph.text):'';
+    const captionLabel=paragraph?.sharedCues?'本组对应':paragraph?.related.length?'本段对应':'本页老师';
+    const preset=notePrompt(mode==='raw'?noteMode:mode)?.preset;
     const context=[paragraph?'【'+(paragraph.excerpt?'选中文字':'讲稿原文')+'】\n'+quote:'',
       '课程：'+slide.title,'课件页码：PPT 第 '+(slide.index+1)+' 页',
       glossary?'【本课程术语表】\n'+glossary:'',
-      transcript?'【'+(paragraph?.related.length?'本段对应':'本页老师')+'原字幕】\n'+transcript.slice(0,5400)+(transcript.length>5400?'\n（字幕仅附前段。）':''):'',
+      transcript?'【'+captionLabel+'原字幕】\n'+transcript.slice(0,5400)+(transcript.length>5400?'\n（字幕仅附前段。）':''):'',
     ].filter(Boolean).join('\n');
     const onClose=restoreFocus=>{
       trigger.setAttribute('aria-expanded','false');
@@ -872,7 +890,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     };
     const question=paragraph?'请讲解第 '+(slide.index+1)+' 页讲稿第 '+paragraph.number+' 段'+(paragraph.excerpt?'中选中的文字。':'。'):'';
     if(openQuestion({slide,context,hasCaptions:captions.length>0,paragraph:paragraph?.number,excerpt:paragraph?.excerpt,
-      question,quote,prompt:notePrompt(mode==='raw'?noteMode:mode)?.preset,onClose}))
+      question,quote,prompt:preset?.scope==='historical'?undefined:preset,onClose}))
       trigger.setAttribute('aria-expanded','true');
   }
   function openNotes(nextMode,generate=false){
@@ -968,7 +986,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       if(prefetching){prefetchAgain=true;return;}
       const ids=[0,1,-1,2,-2].map(offset=>{
         const page=data?.pages[selected+offset];
-        return page&&records(page)?.get(offset===0?noteMode:automaticNoteMode(page));
+        return page&&records(page)?.get(offset===0?noteMode:noteModeFor(page));
       })
         .filter(record=>record?.state==='complete'&&record.id&&!noteCache.has(record.id)&&!pendingStatuses.has(record.id))
         .map(record=>record.id);
@@ -983,14 +1001,19 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     },120);
   }
   function styleFor(key){return styles.find(style=>style.key===key);}
-  function notePrompt(key){return styleFor(key)||styles.find(style=>style.previousKey===key);}
+  function notePrompt(key){return styleFor(key)||styles.find(style=>style.legacyKeys?.includes(key));}
   function chooseStyle(key,generate=false){
+    selectedVersions.set(viewPage,key);
+    preferredVersion=key;
     automaticVersion=false;
     openNotes(key,generate);
   }
-  function automaticNoteMode(page=pageNow()){
+  function noteModeFor(page,identity=page?JSON.stringify(slideBookmark(page)):''){
+    const chosen=selectedVersions.get(identity);
+    if(chosen)return chosen;
     const items=records(page), preferred=standardStyle.key;
     if(batch&&(queuedFor(page)||items?.has(batch.style.key)))return batch.style.key;
+    if(items?.has(preferredVersion))return preferredVersion;
     const versions=[...items?.values()||[]];
     const available=state=>items?.get(preferred)?.state===state?preferred:
       versions.find(item=>item.state===state)?.style;
@@ -999,20 +1022,28 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
   function loadStyles(force=false){
     if(!account||catalogRequest||catalogLoaded&&!force)return catalogRequest;
     const owner=account;
+    const labels=new Map([['reading-v2',' · 新版'],['reading-v3',' · 风格优先'],['reading-v4',' · 分段版']]);
+    const formatKeys=[...labels.keys()];
     const pending=Promise.resolve().then(()=>Promise.all([
-      gateway.prompts.list(), gateway.storm.noteFormat?.().catch(()=>undefined),
-    ])).then(async ([result,supportedFormat])=>{
+      gateway.prompts.list(), gateway.storm.noteFormat?.(formatKeys).catch(()=>undefined),
+      gateway.storm.historicalPresets?.().catch(()=>[]),
+    ])).then(async ([result,supportedFormat,historicalPresets])=>{
       const catalog=result.prompts||[];
-      const format=supportedFormat==='reading-v2'?supportedFormat:undefined;
+      const suffix=labels.get(supportedFormat);
+      const format=suffix?supportedFormat:undefined;
+      const legacyFormats=formatKeys.slice(0,Math.max(0,formatKeys.indexOf(format)));
       const mapped=await Promise.all(catalog.filter(item=>item.enabled!==false&&item.revision>0).map(async item=>{
         const identity=[item.scope,item.id,item.revision,item.label,item.prompt];
-        const previousKey=await digest(identity);
-        const label=item.label+' · v'+item.revision+(format?' · 新版':'');
-        return {key:format?await digest([...identity,format]):previousKey,previousKey,label,option:label,format,
+        const legacyIdentities=[identity,...legacyFormats.map(version=>[...identity,version])];
+        const legacyKeys=await Promise.all(legacyIdentities.map(digest));
+        const label=item.label+' · v'+item.revision+(suffix||'');
+        return {key:format?await digest([...identity,format]):legacyKeys[0],legacyKeys,label,option:label,format,
           preset:{scope:item.scope,id:item.id,revision:item.revision}};
       }));
+      const historical=(historicalPresets||[]).filter(item=>item&&/^history-\d+$/.test(item.id)&&typeof item.label==='string'&&item.revision===1)
+        .map(({id,label,revision})=>({key:id,label,option:label,preset:{scope:'historical',id,revision}}));
       if(account===owner&&gateway.credential()===owner){
-        styles=[standardStyle,...mapped];catalogLoaded=true;
+        styles=[standardStyle,...historical,...mapped];catalogLoaded=true;
         renderVersions();
         scheduleNotePrefetch();
       }
@@ -1106,6 +1137,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     return items;
   }
   function renderVersions(){
+    if($('rewrite-dialog').open)updateRewriteAction();
     const details=$('versions'), list=$('version-list'), items=pageVersions(pageNow());
     details.hidden=!items.size;
     if(details.hidden){details.open=false;return;}
@@ -1132,6 +1164,11 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     }));
     if(focused)[...list.children].find(button=>button.dataset.stormVersion===focused)?.focus({preventScroll:true});
   }
+  function updateRewriteAction(){
+    const existing=records(pageNow())?.get($('rewrite-prompt').value)?.state==='complete';
+    $('rewrite-start').textContent=existing?'查看已有稿':'整理本页';
+    return existing;
+  }
   async function openRewrite(){
     if(captionIssue(pageNow()))return;
     if(!account){close();gateway.openAccount();return;}
@@ -1148,7 +1185,9 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       if(!available())return;
       fillStyleSelect(select);
       const current=notePrompt(noteMode);
-      select.value=(current?.preset?current:styles.find(style=>style.preset)||standardStyle).key;
+      const firstCustom=styles.find(style=>style.preset&&style.preset.scope!=='historical');
+      select.value=(current?.preset?current:firstCustom||styles[1]||standardStyle).key;
+      updateRewriteAction();
       status.textContent='';
       select.disabled=false;
       $('rewrite-start').disabled=false;
@@ -1300,14 +1339,18 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     content.replaceChildren();
     if(state.state==='complete'){
       const note=state.note;
+      const standard=mode==='standard';
+      const custom=!standard&&!mode.startsWith('history-');
       content.append(renderTopic(note.summary));
-      for(const [index,paragraph] of note.paragraphs.entries()){
+      const sections=custom?note.paragraphs.flatMap(customNoteSections):note.paragraphs;
+      for(const [index,paragraph] of sections.entries()){
         const block=el('section','','storm-note');
         const number=index+1;
         const relatedLines=()=>paragraph.cues.map(index=>linesNow()[index-1]).filter(Boolean);
         const related=relatedLines();
         const copy=el('div','','storm-note-copy');
-        root.ZhiyunLearning.renderMarkdown(doc,copy,readingMarkdown(paragraph.text),{renderDiagrams:false,splitParagraphs:true});
+        root.ZhiyunLearning.renderMarkdown(doc,copy,standard?readingMarkdown(paragraph.text):paragraph.text,
+          {renderDiagrams:false,splitParagraphs:standard||!paragraph.text.includes('\n')});
         block.append(copy);
         const actions=el('div','','storm-note-actions');
         if(related.length||openQuestion)block.append(actions);
@@ -1315,8 +1358,8 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
           const refs=el('div','','storm-refs');
           refs.id='storm-refs-'+number;refs.hidden=true;
           const quote=el('button','❞');
-          quote.type='button';quote.title='核对原字幕（'+related.length+' 句）';
-          quote.setAttribute('aria-label','核对第 '+number+' 段原字幕（'+related.length+' 句）');
+          quote.type='button';quote.title=paragraph.sharedCues?'核对原稿这一组的字幕':'核对原字幕（'+related.length+' 句）';
+          quote.setAttribute('aria-label','核对第 '+number+' 段原字幕（'+(paragraph.sharedCues?'本组 ':'')+related.length+' 句）');
           quote.setAttribute('aria-controls',refs.id);
           quote.setAttribute('aria-expanded','false');
           quote.onclick=()=>{
@@ -1339,7 +1382,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
           ask.onclick=event=>{
             const selected=event.detail?excerpt:selectedNoteText(copy);
             excerpt='';
-            showQuestion(ask,{number,text:paragraph.text,related:relatedLines(),excerpt:selected});
+            showQuestion(ask,{number,text:paragraph.text,related:relatedLines(),sharedCues:paragraph.sharedCues,excerpt:selected});
           };
           actions.append(ask);
         }
@@ -1398,15 +1441,17 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       $('content').append(empty);
       return;
     }
-    if(!generate&&automaticVersion&&!queuedFor(page)){
+    if(!generate&&!queuedFor(page)){
       const known=records(page)?.get(picked);
-      if(!known||!['complete','running'].includes(known.state)){
+      if(!known||automaticVersion&&!['complete','running'].includes(known.state)){
         $('content').replaceChildren();
         $('status').textContent='正在查找已有讲稿…';
         await Promise.allSettled([loadStyles(),refreshVersions()]);
         if(!still())return;
-        const auto=automaticNoteMode(page);
-        if(auto!==picked){changeMode(auto);return;}
+        if(automaticVersion){
+          const available=noteModeFor(page,viewPage);
+          if(available!==picked){changeMode(available);return;}
+        }
       }
     }
     const saved=pageVersions(page).get(picked);
@@ -1460,7 +1505,11 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
           if(!still())return;
           renderVersions();
           const updated=styles.find(item=>item.preset?.scope===style.preset?.scope&&item.preset?.id===style.preset?.id);
-          if(updated&&updated.key!==picked){openNotes(updated.key);return;}
+          if(updated&&updated.key!==picked){
+            if(automaticVersion)openNotes(updated.key);
+            else chooseStyle(updated.key);
+            return;
+          }
         }catch{}
         if(still())action('选择普通整理',()=>chooseStyle('standard'));
       }else if(records(page)?.get(picked)?.state==='failed'){
@@ -1785,6 +1834,8 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
         close(false);
         course='';source=null;data=null;selected=0;mode='standard';noteMode='standard';viewKey='';viewPage='';railKey='';versionKey='';batchMessage='';
         automaticVersion=true;
+        preferredVersion=null;
+        selectedVersions.clear();
         versions.clear();
         pageHashes.clear();
         clearNoteCache();
@@ -1826,6 +1877,8 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       clearNoteCache();
       noteMode='standard';
       automaticVersion=true;
+      preferredVersion=null;
+      selectedVersions.clear();
       if(mode!=='raw')mode='standard';
     }
     if(account&&!catalogLoaded&&previousAccount!==account)void loadStyles()?.catch(()=>{});
@@ -1848,8 +1901,8 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     pptView.setPage(snapshot.course,page?pageIdentity:'');
     const samePage=pageIdentity===viewPage;
     if(!samePage){
-      automaticVersion=true;
-      noteMode=automaticNoteMode(page);
+      automaticVersion=!selectedVersions.has(pageIdentity);
+      noteMode=noteModeFor(page,pageIdentity);
       if(mode!=='raw')mode=noteMode;
     }
     const key=pageViewKey(pageIdentity);
@@ -1929,15 +1982,17 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
   $('previous').onclick=()=>pick(selected-1);
   $('next').onclick=()=>pick(selected+1);
   $('raw').onclick=()=>openNotes('raw');
-  $('ai').onclick=()=>{if(mode==='raw')openNotes(automaticVersion?automaticNoteMode():noteMode);};
+  $('ai').onclick=()=>{if(mode==='raw')openNotes(automaticVersion?noteModeFor(pageNow(),viewPage):noteMode);};
   $('rewrite').onclick=()=>void openRewrite();
+  $('rewrite-prompt').onchange=updateRewriteAction;
   $('rewrite-close').onclick=()=>$('rewrite-dialog').close();
   $('rewrite-start').onclick=()=>{
     if(captionIssue(pageNow()))return;
     const style=styleFor($('rewrite-prompt').value);
     if(!style)return;
+    const existing=updateRewriteAction();
     $('rewrite-dialog').close();
-    chooseStyle(style.key,true);
+    chooseStyle(style.key,!existing);
   };
   doc.addEventListener('pointerdown',event=>{
     const details=$('versions');
@@ -1989,6 +2044,19 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       pick(target,true);
     });
   },{passive:false});
+  // The assistant host stops keyboard events from bubbling to the classroom.
+  doc.addEventListener('keydown',event=>{
+    if(!opened||!pageNow()||event.defaultPrevented||event.isComposing||
+      event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
+    const {key}=event;
+    if(key!=='ArrowUp'&&key!=='ArrowDown')return;
+    if(batchDialog.open||$('rewrite-dialog').open)return;
+    const target=event.composedPath()[0];
+    if(target!==doc.body&&target!==doc.documentElement&&!pane.contains(target))return;
+    if(target.isContentEditable||target.closest?.('input,textarea,select,[role="textbox"],[role="combobox"],[role="listbox"],[role="slider"]'))return;
+    event.preventDefault();
+    pick(selected+(key==='ArrowUp'?-1:1));
+  },true);
   doc.addEventListener('keydown',event=>{
     if(!opened||event.defaultPrevented||event.key!=='Tab'||event.altKey||event.ctrlKey||event.metaKey)return;
     const layers=['ai-learning','ai-questions','ai-capture-session','ai-selection-menu','ai-image-viewer','ai-crop',

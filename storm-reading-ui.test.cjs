@@ -304,9 +304,9 @@ async function readerNotePrefetch(){
   const browser=await chromium.launch({headless:true,executablePath});
   try{
     const page=await browser.newPage();
-    await page.route('https://fixture-reader.test/**',route=>route.fulfill({
-      contentType:'text/html',body:'<header></header><div id="reader-host"></div>',
-    }));
+    await page.route('https://fixture-reader.test/**',route=>new URL(route.request().url()).searchParams.has('ppt')
+      ?route.fulfill({contentType:'image/png',body:picture})
+      :route.fulfill({contentType:'text/html',body:'<header></header><div id="reader-host"></div>'}));
     await page.goto('https://fixture-reader.test/');
     await page.addScriptTag({path:'ppt-viewport.js'});
     await page.addScriptTag({path:'storm-reading.js'});
@@ -326,7 +326,10 @@ async function readerNotePrefetch(){
           lesson,index+':'+slides[index].time,[cues[index].original],
         ])));
         const key=Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,'0')).join('');
-        saved[key]=[{id:'saved-'+(index+1),style:'historical-review',label:'已保存的复习稿',state:'complete'}];
+        saved[key]=[
+          {id:'saved-'+(index+1),style:'historical-review',label:'已保存的复习稿',state:'complete'},
+          {id:'revised-'+(index+1),style:'revised-review',label:'已保存的复习稿 · 分段版',state:'complete'},
+        ];
       }
       window.ZhiyunLearning={renderMarkdown(_doc,copy,text){copy.textContent=text;}};
       window.noteRequests=[];window.statusRequests=[];
@@ -337,10 +340,12 @@ async function readerNotePrefetch(){
           pages:async()=>({pages:saved}),
           status(id,options){
             statusRequests.push({ids:[id],...options});
+            const state={id,state:'complete',note:{
+              summary:'讲稿 '+id,paragraphs:[{text:'已有整理内容 '+id,cues:[1]}],
+            }};
+            if(id.startsWith('revised-'))return Promise.resolve(state);
             return new Promise(resolve=>{
-              const finish=()=>resolve({id,state:'complete',note:{
-                summary:'讲稿 '+id,paragraphs:[{text:'已有整理内容 '+id,cues:[1]}],
-              }});
+              const finish=()=>resolve(state);
               if(id==='saved-1')window.resolveInitialNote=finish;
               else window.resolvePrefetch=finish;
             });
@@ -375,6 +380,48 @@ async function readerNotePrefetch(){
       {ids:['saved-1'],refreshUsage:true},{ids:['saved-2'],refreshUsage:false},
     ]);
     assert.deepEqual(await page.evaluate(()=>noteRequests.map(body=>[body.page,body.generate])),[['2:20',false]]);
+
+    const pager=reader.locator('[data-storm=page]');
+    const versions=reader.locator('[data-storm=versions]');
+    async function chooseVersion(name){
+      await versions.locator('summary').click();
+      await versions.getByRole('button',{name,exact:true}).click();
+    }
+    await reader.getByRole('navigation',{name:'课件页码'}).getByRole('button',{name:/第 1 页/}).click();
+    await chooseVersion('已保存的复习稿 · 分段版 已完成');
+    await reader.getByText('已有整理内容 revised-1',{exact:true}).waitFor();
+    await reader.locator('[data-storm=ppt]').hover();
+    await page.mouse.wheel(0,100);
+    await reader.getByText('已有整理内容 revised-2',{exact:true}).waitFor();
+    await chooseVersion('已保存的复习稿 已完成');
+    await reader.getByText('已有整理内容 saved-2',{exact:true}).waitFor();
+    const zoom=reader.getByRole('slider',{name:'PPT 缩放'});
+    await reader.getByAltText('PPT 第 2 页',{exact:true}).waitFor();
+    await zoom.press('ArrowUp');
+    assert.equal(await zoom.inputValue(),'110');
+    assert.equal(await pager.textContent(),'2 / 3');
+    await reader.getByRole('button',{name:'适应整页',exact:true}).click();
+    await page.keyboard.press('ArrowUp');
+    assert.equal(await pager.textContent(),'1 / 3');
+    await reader.getByText('已有整理内容 revised-1',{exact:true}).waitFor();
+    await page.keyboard.press('ArrowUp');
+    assert.equal(await pager.textContent(),'1 / 3');
+    await reader.getByRole('button',{name:'原字幕',exact:true}).click();
+    await page.keyboard.press('ArrowDown');
+    await reader.getByText('原字幕 2',{exact:true}).waitFor();
+    await reader.getByRole('button',{name:'AI 整理稿',exact:true}).click();
+    await reader.getByText('已有整理内容 saved-2',{exact:true}).waitFor();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await pager.textContent(),'3 / 3');
+    await reader.getByRole('button',{name:'讲解此页',exact:true}).waitFor();
+    await reader.getByRole('button',{name:'上一页'}).click();
+    await reader.getByText('已有整理内容 saved-2',{exact:true}).waitFor();
+    await page.keyboard.press('ArrowUp');
+    await reader.getByRole('button',{name:'返回普通回放'}).click();
+    await page.locator('#storm-open').click();
+    await reader.getByText('已有整理内容 revised-1',{exact:true}).waitFor();
+    assert.ok(await page.evaluate(()=>noteRequests.every(body=>body.generate===false)));
   }finally{await browser.close();}
 }
 
@@ -411,7 +458,11 @@ async function reading() {
         {text:'**比较误差：** 拆开两种情况。\n\n1. 核对预测值。\n2. 对照实际值。\n\n$$x^2$$',cues:[1]},
       ]};
       const prompt={scope:'personal',id:'review',revision:1,label:'复习稿',prompt:'按复习顺序梳理。'};
-      const longPrompt={scope:'official',id:'long',revision:2,label:'从课程原理到最终案例逐步展开的课堂笔记和期末复习整理版本',prompt:'按原理和案例整理。'};
+      const longPrompt={scope:'official',id:'long',revision:2,label:'短剧模式 · 从课程原理到最终案例逐步展开的课堂复习版本',prompt:'将课件要点写成两名同学的短剧对话。'};
+      const historyPresets=[
+        {id:'history-143',label:'原话讲稿（143）',revision:1},
+        {id:'history-149',label:'重点讲稿（149）',revision:1},
+      ];
       const saved=new Map();
       async function hash(value){
         const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value)));
@@ -420,13 +471,18 @@ async function reading() {
       async function submit(input,grouped=false){
         const page=await hash([input.lesson,input.page,input.cues]);
         const preset=[prompt,longPrompt].find(item=>item.id===input.preset?.id);
-        const format=input.format==='reading-v2'?input.format:null;
+        const format=input.format==='reading-v4'?input.format:null;
         const style=preset?await hash([preset.scope,preset.id,preset.revision,preset.label,preset.prompt,...(format?[format]:[])]):'standard';
         const id=page+':'+style;
         if(input.generate&&(!saved.has(id)||saved.get(id).state==='failed')){
           saved.set(id,{id,page,style,state:'running',grouped,fail:grouped&&input.page==='1:8',
-            label:preset?preset.label+' · v'+preset.revision+(format?' · 新版':''):'AI 整理稿',
-            note:input.preset?{...note,summary:(preset?.id==='long'?'案例讲稿 ':'复习讲稿 ')+input.page}:note});
+            label:preset?preset.label+' · v'+preset.revision+(format?' · 分段版':''):'AI 整理稿',
+            note:preset?.id==='long'?{summary:'短剧讲稿 '+input.page,paragraphs:[{
+              text:'**同学甲：** 学习率是什么？\n**同学乙：** 它决定参数更新的步长。',cues:[1],
+            }]}:input.preset?{...note,summary:'复习讲稿 '+input.page,paragraphs:[...note.paragraphs,{
+              text:'姐妹，先说重点。第一个是市场因素。第二个是规模因素。\n第三个是价值因素。',
+              cues:[1],
+            }]}:note});
         }
         return saved.get(id)||{state:'missing'};
       }
@@ -438,7 +494,7 @@ async function reading() {
             return;
           }
           let data={};
-          if(pathname==='/v1/me')data={id:42,permissions:{learning:true,translation:true},usage:{requests:window.paid,request_limit:4},capabilities:{storm_reading:true,storm_reading_styles:true,storm_grouped_notes:true,storm_note_format:'reading-v2'}};
+          if(pathname==='/v1/me')data={id:42,permissions:{learning:true,translation:true},usage:{requests:window.paid,request_limit:4},capabilities:{storm_reading:true,storm_reading_styles:true,storm_grouped_notes:true,storm_note_format:'reading-v3',storm_note_format_latest:'reading-v4',storm_historical_presets:historyPresets}};
           if(pathname==='/v1/prompts')data={prompts:[prompt,longPrompt]};
           if(pathname==='/v1/ark/responses'){
             window.translationBodies.push(JSON.parse(options.data));
@@ -692,8 +748,12 @@ async function reading() {
     assert.deepEqual(await page.evaluate(()=>stormCalls.find(call=>call.generate).cues),['第二张课件讨论学习率。']);
     await reader.getByRole('button',{name:'批量 AI 整理'}).click();
     const batch=reader.locator('[data-storm=batch-dialog]');
-    await batch.getByRole('option',{name:'复习稿 · v1 · 新版'}).waitFor({state:'attached'});
+    await batch.getByRole('option',{name:'复习稿 · v1 · 分段版'}).waitFor({state:'attached'});
     const batchMethod=batch.getByRole('combobox',{name:'提示词'});
+    await batchMethod.selectOption({label:'原话讲稿（143）'});
+    assert.equal(await batchMethod.inputValue(),'history-143');
+    await batchMethod.selectOption({label:'重点讲稿（149）'});
+    assert.equal(await batchMethod.inputValue(),'history-149');
     await batchMethod.selectOption(await batchMethod.locator('option').filter({hasText:'从课程原理'}).getAttribute('value'));
     const desktop=page.viewportSize();
     for(const width of [508,390]){
@@ -704,7 +764,7 @@ async function reading() {
       else assert.ok(field.x===caption.x&&field.y>=caption.y+caption.height);
     }
     await page.setViewportSize(desktop);
-    await batchMethod.selectOption({label:'复习稿 · v1 · 新版'});
+    await batchMethod.selectOption({label:'复习稿 · v1 · 分段版'});
     assert.equal(await batch.getByRole('combobox',{name:'每次发送页数'}).count(),0);
     await batch.getByRole('button',{name:'开始批量整理'}).click();
     await batch.getByRole('button',{name:'收起'}).click();
@@ -715,10 +775,18 @@ async function reading() {
       await versions.getByRole('button',{name}).click();
     };
     await reader.getByText('整理版本 2',{exact:true}).waitFor();
-    await reader.locator('[data-storm=status]').filter({hasText:/复习稿 · v1 · 新版 · (排队中|整理中)/}).waitFor();
+    await reader.locator('[data-storm=status]').filter({hasText:/复习稿 · v1 · 分段版 · (排队中|整理中)/}).waitFor();
     assert.equal(await reader.locator('#storm-notes [data-storm=batch]').evaluate(button=>button===button.getRootNode().activeElement),true);
     await page.evaluate(()=>{window.holdGroup=false;});
     await reader.getByText('复习讲稿 1:8',{exact:true}).waitFor();
+    const denseCopy=reader.locator('.storm-note-copy').nth(1);
+    const denseParagraphs=await denseCopy.locator(':scope > p').allTextContents();
+    assert.ok(denseParagraphs.length>1,'An unbroken custom note needs paragraph breaks for reading');
+    assert.match(denseParagraphs.join(''),/学习率越大.*训练和验证误差.*调整学习率。$/);
+    const separatedFactors=reader.locator('.storm-note').filter({hasText:/第[一二三]个是/});
+    assert.deepEqual(await separatedFactors.locator('.storm-note-copy').allTextContents(),
+      ['第一个是市场因素。','第二个是规模因素。','第三个是价值因素。']);
+    assert.equal(await separatedFactors.getByRole('button',{name:/原字幕（本组 1 句）/}).count(),3);
     await reader.getByRole('button',{name:'批量 AI 整理',exact:true}).waitFor();
     await reader.getByRole('button',{name:'原字幕',exact:true}).click();
     await reader.getByText('整理版本 2',{exact:true}).waitFor();
@@ -730,7 +798,7 @@ async function reading() {
     await styledAssistant.getByRole('button',{name:'收起问此页'}).click();
     assert.equal(await page.evaluate(()=>window.paid),3);
     const requests=await page.evaluate(()=>stormCalls.filter(call=>call.generate||call.pages));
-    assert.equal(requests.find(call=>call.pages).format,'reading-v2');
+    assert.equal(requests.find(call=>call.pages).format,'reading-v4');
     assert.deepEqual(requests.filter(call=>call.pages).map(call=>[call.preset,call.pages.map(page=>page.page)]),
       [[{scope:'personal',id:'review',revision:1},['0:1','1:8']]]);
     assert.deepEqual(requests.filter(call=>call.generate&&call.preset?.id==='review').map(call=>call.page),['1:8']);
@@ -746,7 +814,14 @@ async function reading() {
     await reader.getByRole('button',{name:'AI 改写',exact:true}).click();
     const rewrite=reader.getByRole('dialog',{name:'AI 改写'});
     await rewrite.getByText(/你可以用特定方法整理此页/).waitFor();
+    await rewrite.getByRole('button',{name:'关闭',exact:true}).press('ArrowUp');
+    assert.equal(await currentPage.textContent(),'02');
+    assert.ok(await rewrite.isVisible());
     const methods=rewrite.getByRole('combobox',{name:'整理方式'});
+    await methods.selectOption({label:'原话讲稿（143）'});
+    assert.equal(await methods.inputValue(),'history-143');
+    await methods.selectOption({label:'重点讲稿（149）'});
+    assert.equal(await methods.inputValue(),'history-149');
     const longOption=methods.locator('option').filter({hasText:'从课程原理到最终案例'});
     await methods.selectOption(await longOption.getAttribute('value'));
     const versionBox=await methods.boundingBox();
@@ -757,10 +832,18 @@ async function reading() {
     assert.ok(fieldLabel.y+fieldLabel.height<=versionBox.y);
     await rewrite.getByRole('button',{name:'整理本页',exact:true}).click();
     await reader.getByText('整理版本 3',{exact:true}).waitFor();
-    await reader.getByText('案例讲稿 1:8',{exact:true}).waitFor();
+    await reader.getByText('短剧讲稿 1:8',{exact:true}).waitFor();
+    assert.deepEqual(await reader.locator('.storm-note-copy > p').allTextContents(),
+      ['同学甲： 学习率是什么？','同学乙： 它决定参数更新的步长。']);
+    assert.equal(await reader.locator('.storm-note').count(),1);
+    assert.equal(await reader.locator('.storm-note-copy h3').count(),0);
     assert.equal(await page.evaluate(()=>window.paid),4);
     assert.deepEqual(await page.evaluate(()=>stormCalls.find(call=>call.generate&&call.preset?.id==='long').preset),
       {scope:'official',id:'long',revision:2});
+    await reader.getByRole('button',{name:'AI 改写',exact:true}).click();
+    await rewrite.getByRole('button',{name:'查看已有稿',exact:true}).click();
+    await reader.getByText('短剧讲稿 1:8',{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>stormCalls.filter(call=>call.generate&&call.preset?.id==='long').length),1);
     await page.setViewportSize({width:1440,height:900});
     await chooseVersion(/AI 整理稿.*已完成/);
     await reader.getByText('学习率与更新步长',{exact:true}).waitFor();
@@ -789,6 +872,8 @@ async function reading() {
     await reader.getByRole('button',{name:'上一页'}).click();
     assert.equal(await assistant.getByText('问 PPT 第 2 页',{exact:true}).isVisible(),true);
     await assistant.locator('#ai-question').fill('这页老师为什么提到步长？');
+    await assistant.locator('#ai-question').press('ArrowDown');
+    assert.equal(await currentPage.textContent(),'01');
     await assistant.locator('#ai-send').click();
     await assistant.getByText('这是当前页的问答回复。',{exact:true}).waitFor();
     assert.equal(await page.evaluate(()=>stormCalls.filter(call=>call.generate||call.pages).length),submittedNotes);
@@ -1127,6 +1212,7 @@ async function timetable(){
     await second.locator('#storm-reader').waitFor({timeout:12000});
     await second.locator('#zy-storm-entry-loading').waitFor({state:'detached'});
     await second.close();
+    await opened.bringToFront();
     const reader=opened.locator('#storm-reader');
     const rail=reader.getByRole('navigation',{name:'课件页码'});
     const currentPage=rail.locator('[aria-current=page]');
@@ -1154,6 +1240,10 @@ async function timetable(){
       return rail.scrollTop===0&&button.getBoundingClientRect().top-rail.getBoundingClientRect().top<15;
     }));
     await rail.getByRole('button',{name:'第 18 页',exact:true}).click();
+    await waitForCenteredPage(18);
+    await opened.keyboard.press('ArrowDown');
+    await waitForCenteredPage(19);
+    await opened.keyboard.press('ArrowUp');
     await waitForCenteredPage(18);
     await reader.locator('[data-storm=course]').hover();
     await reader.locator('[data-storm=previews]').waitFor({state:'hidden'});
