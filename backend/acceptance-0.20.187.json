@@ -1,0 +1,40 @@
+{
+  "version": "0.20.187",
+  "backup": "/opt/zhiyun-gateway/backend/.rollback-release-0.20.187-20261207T135930Z-Zpcsj9",
+  "database_backup": "/data/gateway-before-0.20.187-20261207T135930Z.sqlite3",
+  "previous_container": "zhiyun-gateway-before-20261207T135930Z",
+  "health": "ok",
+  "storm_note_format": "reading-v4",
+  "historical_presets": [
+    {
+      "id": "history-143",
+      "label": "原话讲稿（143）",
+      "revision": 1
+    },
+    {
+      "id": "history-149",
+      "label": "重点讲稿（149）",
+      "revision": 1
+    }
+  ],
+  "public_files": {
+    "extension.zip": {
+      "version": "0.20.187",
+      "bytes": 2217986,
+      "sha256": "0ce622ec3ee477791567184be627075693819b34343d8edb34c2a5f36a810fc0",
+      "verification_route": "public-dns"
+    }
+  },
+  "server_files": {
+    "server.py": "1c30cd831ae4dbb8f3316ede2b862b8ef38924b7531638306be410b087b85de3",
+    "storm_notes.py": "a7cdfbe7ce89b054b9db037d1797ebe468d2625e17933ba2aefe8ada41d86779",
+    "extension.zip": "0ce622ec3ee477791567184be627075693819b34343d8edb34c2a5f36a810fc0",
+    "install.user.js": "40e974c74d9127705a814122a75df022722b7839676ccee149a651f72df81a57",
+    "install.meta.js": "36daed9dcfa04cfe1acfc7b4517b41996e12121921fc9bcb8ee5708606c7437e"
+  },
+  "public_installer_http_status": {
+    "install.user.js": 401,
+    "install.meta.js": 401
+  },
+  "url": "https://47.77.182.216.sslip.io/gateway/extension.zip"
+}
