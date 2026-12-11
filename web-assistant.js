@@ -6,7 +6,7 @@ const controls=[
  ['conversation','AI 对话','AI 对话','M21 11a9 9 0 0 1-9 9H3l2-5a9 9 0 1 1 16-4Z'],
  ['history','历史对话','历史对话','M4 6h16M4 12h16M4 18h16'],
 ];
-function makeLauncherDraggable(launcher,{getValue,setValue,positionKey},onDrag){
+function makeLauncherDraggable(launcher,{getValue,setValue,positionKey}){
  const doc=launcher.ownerDocument,win=doc.defaultView;
  const saved=getValue(positionKey,null);
  let position=Number.isFinite(saved?.x)&&Number.isFinite(saved?.y)?saved:null;
@@ -22,7 +22,7 @@ function makeLauncherDraggable(launcher,{getValue,setValue,positionKey},onDrag){
  }
  function restore(){if(position)place(position.x,position.y);}
  function down(event){
-  if(!event.isTrusted||event.button!==0||drag||event.target.closest?.('.zy-launcher-menu'))return;
+  if(!event.isTrusted||event.button!==0||drag)return;
   const {left,top}=launcher.getBoundingClientRect();
   const target=event.target;
   drag={id:event.pointerId,x:event.clientX,y:event.clientY,left,top,target,moved:false};
@@ -41,7 +41,6 @@ function makeLauncherDraggable(launcher,{getValue,setValue,positionKey},onDrag){
    drag.target=launcher;
    launcher.setPointerCapture(event.pointerId);
    launcher.setAttribute('data-launcher-dragging','');
-   onDrag();
   }
   event.preventDefault();
  }
@@ -79,31 +78,7 @@ function makeLauncherDraggable(launcher,{getValue,setValue,positionKey},onDrag){
  };
 }
 function configureLauncher(launcher,actions,ids={},dragStorage){
- const doc=launcher.ownerDocument,win=doc.defaultView,shadow=launcher.getRootNode();
- let menu=null;
- function closeMenu(restoreFocus=false){
-  if(!menu)return;
-  menu.remove();menu=null;
-  menuButton.setAttribute('aria-expanded','false');
-  if(restoreFocus)menuButton.focus();
- }
- function toggleMenu(){
-  if(menu){closeMenu(true);return;}
-  menu=doc.createElement('div');menu.id='zy-launcher-menu';menu.className='zy-launcher-menu';
-  menu.setAttribute('role','group');menu.setAttribute('aria-label','学习助手菜单');
-  for(const [label,action] of [['历史对话',actions.history],['截图设置',actions.settings]]){
-   const item=doc.createElement('button');item.type='button';item.textContent=label;
-   item.onclick=()=>{closeMenu(true);action();};menu.append(item);
-  }
-  launcher.append(menu);
-  const box=launcher.getBoundingClientRect(),size=menu.getBoundingClientRect();
-  const left=Math.max(8,Math.min(box.right-size.width,win.innerWidth-size.width-8));
-  const top=box.top-size.height-8>=8?box.top-size.height-8:box.bottom+8;
-  menu.style.left=left-box.left-launcher.clientLeft+'px';menu.style.top=top-box.top-launcher.clientTop+'px';
-  menuButton.setAttribute('aria-expanded','true');menu.firstElementChild.focus();
- }
- const outside=event=>{if(!event.composedPath().includes(launcher))closeMenu();};
- const escape=event=>{if(menu&&event.key==='Escape'){event.stopPropagation();closeMenu(true);}};
+ const doc=launcher.ownerDocument,shadow=launcher.getRootNode();
  launcher.classList.add('zy-assistant-launcher');
  launcher.innerHTML=controls.map(([key,label,title,path])=>`
   <button type="button" data-action="${key}" aria-label="${label}" title="${title}" translate="no"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg></button>`).join('');
@@ -112,26 +87,13 @@ function configureLauncher(launcher,actions,ids={},dragStorage){
   if(ids[key])button.id=ids[key];
   button.onclick=()=>actions[key]();
  }
- const menuButton=launcher.querySelector('[data-action=history]');
- if(actions.settings){
-  menuButton.setAttribute('aria-label','学习助手菜单');menuButton.title='学习助手菜单';
-  menuButton.setAttribute('aria-controls','zy-launcher-menu');menuButton.setAttribute('aria-expanded','false');
-  menuButton.onclick=toggleMenu;
-  doc.addEventListener('pointerdown',outside,true);launcher.addEventListener('keydown',escape);
- }
- const stop=actions.preferences?.onChange(({visible})=>{
-  launcher.toggleAttribute('data-launcher-disabled',!visible);
-  if(!visible)closeMenu();
- });
+ const stop=actions.preferences?.onChange(({visible})=>launcher.toggleAttribute('data-launcher-disabled',!visible));
  const style=doc.createElement('style');
  style.textContent=`
   :is(#panel,#storm-launcher).zy-assistant-launcher{display:flex;align-items:center;gap:2px;position:fixed;right:20px;bottom:60px;width:max-content;max-width:calc(100vw - 16px);pointer-events:auto;padding:4px;border:1px solid var(--zy-border,#eadfd5);border-radius:999px;background:var(--zy-surface,#fffdf9);box-shadow:0 4px 18px #34271b18;overflow:visible}
   .zy-assistant-launcher{touch-action:none;user-select:none;cursor:grab}
   .zy-assistant-launcher[data-launcher-dragging],:is(#panel,#storm-launcher).zy-assistant-launcher[data-launcher-dragging]>button{cursor:grabbing}
   :is(#panel,#storm-launcher).zy-assistant-launcher[data-launcher-disabled]{display:none!important}
-  .zy-launcher-menu{position:absolute;z-index:2;display:grid;gap:2px;width:132px;padding:5px;border:1px solid var(--zy-line,#eadbd1);border-radius:12px;background:var(--zy-card,#fff);box-shadow:0 8px 24px #34271b25}
-  .zy-launcher-menu>button{border:0;border-radius:8px;background:transparent;font:inherit;text-align:left;color:var(--zy-text,#30343b);padding:6px 9px}
-  .zy-launcher-menu>button:hover{background:var(--zy-soft,#f4e9df)}
   #storm-reader #storm-launcher.zy-assistant-launcher{right:calc(var(--storm-side, 0px) + 12px);bottom:14px}
   :is(#panel,#storm-launcher).zy-assistant-launcher>button{display:grid;place-items:center;flex:none;width:32px;height:32px;margin:0;padding:0;border:0;border-radius:999px;background:transparent;color:var(--zy-text,#514b45);box-shadow:none;cursor:pointer}
   :is(#panel,#storm-launcher).zy-assistant-launcher>button[data-action=capture]{background:#fff0df;color:#b84a1d}
@@ -141,8 +103,8 @@ function configureLauncher(launcher,actions,ids={},dragStorage){
   @media(pointer:coarse){:is(#panel,#storm-launcher).zy-assistant-launcher>button{width:44px;height:44px}}
  `;
  shadow.append(style);
- const stopDragging=dragStorage&&makeLauncherDraggable(launcher,dragStorage,closeMenu);
- return ()=>{stopDragging?.();stop?.();doc.removeEventListener('pointerdown',outside,true);launcher.removeEventListener('keydown',escape);closeMenu();style.remove();};
+ const stopDragging=dragStorage&&makeLauncherDraggable(launcher,dragStorage);
+ return ()=>{stopDragging?.();stop?.();style.remove();};
 }
 function mount({request,getValue,setValue}){
  globalThis.ZYAppearance?.configure(getValue,setValue);
@@ -163,7 +125,7 @@ function mount({request,getValue,setValue}){
  gateway.mount(shadow,()=>assistant?.refreshAccess(),settings);
  assistant=ZhiyunLearning.mountLearningAssistant({shadow,analytics:gateway.analytics,request:gateway.transport,getValue,setValue,getApiKey:()=>gateway.configured()?gateway.credential():getValue('ark-api-key',''),getCourseId:()=>location.origin+location.pathname,getCourseTitle:()=>document.title,getContext:()=>'',allowMiddleCapture:preferences?()=>root.ZYCapturePreferences.allowsMiddle(preferences,location):undefined,canUse:gateway.canUse,getAccountSummary:gateway.statusSummary,studyStore:gateway.configured()?gateway.study:null,promptStore:gateway.configured()?gateway.prompts:null,onRequireLogin:feature=>gateway.requireFeature(feature),onOpenAccount:()=>gateway.openAccount(),onOpenSettings:()=>settings('ai')});
  const footer=document.createElement('footer');footer.id='web-history-tools';footer.innerHTML='<span>浙大上课爽</span><button id="web-settings-open" aria-label="账号与设置" title="账号与设置">⚙</button>';$('ai-questions').append(footer);
- const disposeLauncher=configureLauncher($('panel'),{capture:()=>assistant.startCapture(),conversation:()=>assistant.open(),history:()=>assistant.showQuestions(),settings:preferences?()=>settings('capture'):undefined,preferences},
+ const disposeLauncher=configureLauncher($('panel'),{capture:()=>assistant.startCapture(),conversation:()=>assistant.open(),history:()=>assistant.showQuestions(),preferences},
   {capture:'web-page-ask',conversation:'web-ask',history:'transcript-open'},
   {getValue,setValue,positionKey:'web-launcher-position-v1'});
  const compactStyle=document.createElement('style');

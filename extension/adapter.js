@@ -137,17 +137,20 @@ async function startExtension(run){
  });
  chrome.runtime.onMessage.addListener((m,sender,respond)=>{
   if(sender.id!==chrome.runtime.id)return;const shadow=document.getElementById('zy-subtitle-host')?.shadowRoot;if(!shadow)return;
-  if(m.type==='zy-capture-page'){const button=shadow.getElementById('web-page-ask')||shadow.getElementById('ai-screenshot');if(button){authorize(true);button.click();}}
+  if(m.type==='zy-capture-page'){
+   const button=shadow.getElementById('storm-capture')||shadow.getElementById('web-page-ask')||shadow.getElementById('ai-screenshot');
+   if(!available()||!button||button.disabled){respond({ok:false});return;}
+   authorize(true);
+   button.click();
+   respond({ok:true});
+  }
   if(m.type==='zy-open-settings'){
    globalThis.ZYExtensionSettings?.open('capture');
    respond({ok:shadow.getElementById('settings-dialog')?.hidden===false});
   }
   if(m.type==='zy-open'){
-   const account=shadow.getElementById('account-open');if(!account)return;
-   const panel=shadow.getElementById('panel');if(panel&&!panel.classList.contains('zy-assistant-launcher'))panel.hidden=false;
-   const compact=shadow.getElementById('compact');if(compact)compact.hidden=true;
-   account.click();
-   respond({ok:shadow.getElementById('settings-dialog')?.hidden===false});
+   globalThis.ZYExtensionSettings?.openAccount?.();
+   respond({ok:shadow.getElementById('settings-dialog')?.hidden===false&&shadow.getElementById('settings-connection')?.hidden===false});
   }
   if(m.type==='zy-ask'&&typeof m.text==='string'&&m.text.trim()){
    const panel=shadow.getElementById('ai-learning'),question=shadow.getElementById('ai-question');if(!panel||!question)return;question.value='请解释以下选中文字：\n'+m.text.slice(0,4000);shadow.getElementById('ai-compose')?.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));

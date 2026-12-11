@@ -17,7 +17,7 @@ const fs=require('node:fs'),assert=require('node:assert/strict'),{chromium}=requ
  await loggedOut.locator('#web-ask').click({force:true});assert.equal(await loggedOut.locator('#settings-tab-connection').getAttribute('aria-selected'),'true');
  assert.equal(await loggedOut.locator('#gateway-login-form').isVisible(),true);
  assert.equal(await loggedOut.locator('#gateway-email').evaluate(input=>input.getRootNode().activeElement===input),true);
- assert.equal(await loggedOut.getByRole('link',{name:'管理员登录 ↗'}).getAttribute('href'),'https://47.77.182.216.sslip.io/gateway/admin');
+ assert.equal(await loggedOut.getByRole('link',{name:'管理员登录',exact:true}).getAttribute('href'),'https://47.77.182.216.sslip.io/gateway/admin');
  await page.keyboard.press('Escape');assert.equal(await loggedOut.locator('#settings-dialog').isVisible(),false);
  console.log('PASS: launcher drag and bounds, native capture and retry, login via AI shortcut and administrator entry.');
 }finally{await browser.close();}})().catch(e=>{console.error(e);process.exitCode=1;});

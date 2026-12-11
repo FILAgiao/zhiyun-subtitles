@@ -16,12 +16,27 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
   });
   await context.route('https://public.example/**',r=>r.fulfill({contentType:'text/html',body:'<h1>Slow account connection fixture</h1>'}));
   const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto('https://public.example/');const ui=page.locator('#zy-subtitle-host');await ui.locator('#web-ask').click({force:true});assert.equal(await ui.locator('#account-entry').count(),0);
+  const login=ui.locator('#gateway-login'),links=ui.locator('.account-links');
+  await page.setViewportSize({width:320,height:560});
+  const entries=await links.locator('button,a').evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().top+node.getBoundingClientRect().height/2));
+  assert.equal(entries.length,3);
+  assert.ok(Math.max(...entries)-Math.min(...entries)<1,'website, registration and administrator entries share one row');
+  await login.focus();
+  for(const entry of await links.locator('button,a').all()){
+   await page.keyboard.press('Tab');
+   assert.equal(await entry.evaluate(node=>node.getRootNode().activeElement===node),true);
+  }
+  await page.keyboard.press('Tab');
+  assert.equal(await ui.locator('#settings-close').evaluate(node=>node.getRootNode().activeElement===node),true);
+  await page.setViewportSize({width:1280,height:800});
+  await ui.locator('#settings-card').screenshot({path:'.test-media/account-login-extension.png'});
   await ui.locator('#gateway-email').fill('fixture-account');await ui.locator('#gateway-password').fill('fixture-password');await ui.locator('#gateway-login').click();await page.waitForFunction(()=>document.getElementById('zy-subtitle-host').shadowRoot.getElementById('gateway-status').dataset.error==='true');
   assert.match(await ui.locator('#gateway-status').textContent(),/无法连接服务/);assert.equal(await ui.locator('#gateway-login').isEnabled(),true);
   await worker.evaluate(()=>globalThis.fixtureMode='slow');const start=Date.now();await ui.locator('#gateway-login').click();await page.waitForTimeout(15500);
   assert.equal(await ui.locator('#gateway-login-form').isVisible(),true);assert.equal(await ui.locator('#gateway-login').isDisabled(),true);assert.match(await ui.locator('#gateway-status').textContent(),/正在登录/);
   await page.waitForFunction(()=>document.getElementById('zy-subtitle-host').shadowRoot.getElementById('gateway-login-form').hidden,{},{timeout:10000});
   await page.waitForFunction(()=>document.getElementById('zy-subtitle-host').shadowRoot.getElementById('gateway-status').textContent==='额度已更新');assert.equal(await ui.locator('#gateway-password').inputValue(),'');assert.equal(await worker.evaluate(()=>loginPosts),2);
+  assert.deepEqual(await links.locator(':is(button,a):visible').allTextContents(),['管理员登录']);
   console.log('Slow login completed in '+(Date.now()-start)+' ms; one POST per manual attempt.');await ui.locator('#settings-card').screenshot({path:'.test-media/account-transport-slow-success.png'});
   await ui.locator('#gateway-logout').click();await page.waitForFunction(()=>!document.getElementById('zy-subtitle-host').shadowRoot.getElementById('gateway-login-form').hidden);assert.deepEqual(errors,[]);
   console.log('PASS: real MV3 network failure retry, 16.5 second login survives the old deadline, usage, password clearing and logout; cloud APIs simulated.');

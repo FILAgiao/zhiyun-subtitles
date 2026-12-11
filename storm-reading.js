@@ -1,12 +1,13 @@
 (function(root){
 'use strict';
 
-function groupPages(slides, cues, videoTime, pptOffset){
-  const pages = slides.map((slide, index) => ({
+function groupPages(slides, cues, videoTime, pptOffset, ranges=[]){
+  const originals = slides.map((slide, index) => ({
     slide, index, start: Number.isFinite(slide.time) ? Math.max(0, slide.time + pptOffset) : null,
     cues: [],
   }));
-  const timed = pages.filter(page => page.start !== null).sort((a,b) => a.start-b.start);
+  const timed = originals.filter(page => page.start !== null).sort((a,b) => a.start-b.start);
+  timed.forEach((page,index)=>{page.end=timed[index+1]?.start??Infinity;});
   const unassigned = [];
   const occurrences = new Map();
   for(const cue of cues){
@@ -15,7 +16,7 @@ function groupPages(slides, cues, videoTime, pptOffset){
     const cueKey = JSON.stringify([cue.start,cue.original]);
     const occurrence = occurrences.get(cueKey)||0;
     occurrences.set(cueKey,occurrence+1);
-    const line = {key:cueKey+':'+occurrence, text:cue.original, start, boundary:false};
+    const line = {key:cueKey+':'+occurrence, text:cue.original, start, end, boundary:false};
     let low=0, high=timed.length;
     while(low<high){
       const middle=(low+high)>>>1;
@@ -27,7 +28,101 @@ function groupPages(slides, cues, videoTime, pptOffset){
     line.boundary=!!next && end>next.start;
     page.cues.push(line);
   }
-  return {pages,unassigned};
+  const pages=[];
+  let index=0;
+  for(const [first,last] of ranges){
+    while(index<first)pages.push(originals[index++]);
+    const members=originals.slice(first,last+1), end=members.at(-1).end;
+    const captions=members.flatMap(page=>page.cues.map(line=>({...line,boundary:line.end>end})));
+    pages.push({...originals[first],end,members,cues:captions.sort((a,b)=>a.start-b.start)});
+    index=last+1;
+  }
+  while(index<originals.length)pages.push(originals[index++]);
+  return {pages,originals,unassigned};
+}
+
+const fingerprintWidth=256, fingerprintHeight=144, tileSize=16;
+
+async function slideFingerprint(doc,src){
+  const image=new doc.defaultView.Image();
+  image.src=src;
+  await image.decode();
+  if(image.naturalWidth<64||image.naturalHeight<64)return null;
+  const canvas=doc.createElement('canvas');
+  canvas.width=fingerprintWidth;
+  canvas.height=fingerprintHeight;
+  const ctx=canvas.getContext('2d');
+  ctx.fillStyle='#fff';
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.drawImage(image,0,0,canvas.width,canvas.height);
+  const {data}=ctx.getImageData(0,0,canvas.width,canvas.height);
+  return {pixels:data,ratio:image.naturalWidth/image.naturalHeight};
+}
+
+function similarFingerprints(a,b){
+  if(!a||!b||Math.abs(a.ratio/b.ratio-1)>.01)return false;
+  const stride=fingerprintWidth*4;
+  let changed=0, detailed=false;
+  // A shared template can dominate the image, so also reject concentrated changes in any tile.
+  for(let y=0;y<fingerprintHeight;y+=tileSize){
+    for(let x=0;x<fingerprintWidth*4;x+=tileSize*4){
+      let tileChanged=0, tileError=0;
+      for(let row=y;row<y+tileSize;row++){
+        const start=row*stride+x;
+        for(let pixel=start;pixel<start+tileSize*4;pixel+=4){
+          const delta=Math.max(Math.abs(a.pixels[pixel]-b.pixels[pixel]),
+            Math.abs(a.pixels[pixel+1]-b.pixels[pixel+1]),Math.abs(a.pixels[pixel+2]-b.pixels[pixel+2]));
+          tileError+=delta;
+          if(delta>24)tileChanged++;
+          detailed ||= Math.abs(a.pixels[pixel]-a.pixels[0])>24||
+            Math.abs(a.pixels[pixel+1]-a.pixels[1])>24||Math.abs(a.pixels[pixel+2]-a.pixels[2])>24;
+        }
+      }
+      changed+=tileChanged;
+      if(tileChanged>10||tileError>tileSize*tileSize*6||changed>fingerprintWidth*fingerprintHeight*.0035)return false;
+    }
+  }
+  return detailed;
+}
+
+async function findSlideRanges(slides,fingerprint,signal){
+  const ranges=[];
+  let first=0, anchor=null, previous=null;
+  const timed=slide=>Number.isFinite(slide.time)&&slide.url;
+  const sameImage=(a,b,signature,other)=>a.url===b.url||similarFingerprints(signature,other);
+  const close=end=>{if(end>first)ranges.push([first,end]);};
+  for(let start=0;start<slides.length;start+=6){
+    signal.throwIfAborted();
+    const pending=new Map();
+    if(start){
+      pending.set(slides[first].url,anchor);
+      pending.set(slides[start-1].url,previous);
+    }
+    const signatures=await Promise.all(slides.slice(start,start+6).map(slide=>{
+      if(!timed(slide))return null;
+      if(!pending.has(slide.url))pending.set(slide.url,fingerprint(slide).catch(()=>null));
+      return pending.get(slide.url);
+    }));
+    signal.throwIfAborted();
+    for(let offset=0;offset<signatures.length;offset++){
+      const index=start+offset, slide=slides[index], prior=slides[index-1], signature=signatures[offset];
+      if(index===0||!timed(prior)||!timed(slide)||slide.time<=prior.time||
+        !sameImage(slides[first],slide,anchor,signature)||
+        (index-1!==first&&!sameImage(prior,slide,previous,signature))){
+        close(index-1);
+        first=index;
+        anchor=signature;
+      }
+      previous=signature;
+    }
+  }
+  close(slides.length-1);
+  return ranges;
+}
+
+function pageNumber(page){
+  const start=page.index+1;
+  return page.members?start+'–'+(page.members.at(-1).index+1):String(start);
 }
 
 function sameSources(next,previous){
@@ -242,7 +337,8 @@ function placeReplayEntry(doc, entry) {
 
 function slideBookmark(page) {
   const url=new URL(page.slide.url);
-  return {index:page.index,path:url.origin+url.pathname,time:Number.isFinite(page.slide.time)?page.slide.time:null};
+  return {index:page.index,path:url.origin+url.pathname,time:Number.isFinite(page.slide.time)?page.slide.time:null,
+    ...(page.members?{last:page.members.at(-1).index}:{})};
 }
 
 function bookmarkIndex(pages, bookmark) {
@@ -295,7 +391,7 @@ function customNoteSections(paragraph){
   return sections.map(text=>({text,cues,sharedCues:true}));
 }
 
-function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClose, getValue, setValue,
+function mount({shadow, entry, read, gateway, sync, getTerms, readSlideImage, loadSources, onClose, getValue, setValue,
   openQuestion, closeAssistant, translateCaption, getGlossary, launcher}){
   const doc=shadow.ownerDocument;
   const pane=doc.createElement('section');
@@ -303,6 +399,8 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
   pane.hidden=true;
   pane.setAttribute('role','dialog');
   pane.setAttribute('aria-labelledby','storm-heading');
+  const batchLabel='批量 AI 整理';
+  const batchIcon='<span class="storm-batch-icon" aria-hidden="true">✦</span>';
   pane.innerHTML=`
     <div class="storm-backdrop" data-storm="backdrop"></div>
     <header class="storm-head">
@@ -320,6 +418,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
         </details>
       </div>
       <div class="storm-actions">
+        <button type="button" class="storm-batch-action" data-storm="batch" aria-haspopup="dialog">${batchIcon}<span data-storm="batch-label">${batchLabel}</span></button>
         <button type="button" data-storm="close">返回普通回放</button>
       </div>
     </header>
@@ -330,6 +429,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
         <figure class="storm-ppt" data-storm="ppt"><img data-storm="image" alt="" draggable="false"><figcaption data-storm="image-empty"></figcaption></figure>
         <div class="storm-pager">
           <button type="button" data-storm="previous" aria-keyshortcuts="ArrowUp" title="上一页（↑）">上一页</button><span data-storm="page"></span><button type="button" data-storm="next" aria-keyshortcuts="ArrowDown" title="下一页（↓）">下一页</button>
+          <select data-storm="original-page" aria-label="查看整组或组内原页" hidden></select>
           <div data-storm="ppt-controls"></div>
         </div>
         <div class="storm-splitter" data-storm="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整讲稿栏宽度" aria-controls="storm-notes"></div>
@@ -342,7 +442,6 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
             <button type="button" data-storm="rewrite" aria-label="AI 改写" aria-haspopup="dialog" title="AI 改写">＋</button>
           </div>
           <div class="storm-tools">
-            <button type="button" data-storm="batch" aria-haspopup="dialog">批量 AI 整理</button>
             <details class="storm-versions" data-storm="versions" hidden>
               <summary data-storm="versions-title">整理版本</summary>
               <div class="storm-version-list" data-storm="version-list" role="group" aria-label="本页整理版本"></div>
@@ -354,6 +453,15 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
         <div class="storm-content" data-storm="content"></div>
       </section>
     </div>
+    <dialog class="storm-batch" data-storm="delete-dialog" aria-labelledby="storm-delete-title">
+      <h3 id="storm-delete-title">删除讲稿</h3>
+      <p data-storm="delete-name"></p>
+      <p role="status" data-storm="delete-status"></p>
+      <div class="storm-actions">
+        <button type="button" data-storm="delete-cancel" autofocus>取消</button>
+        <button type="button" class="storm-delete" data-storm="delete-confirm">删除讲稿</button>
+      </div>
+    </dialog>
     <dialog class="storm-batch" data-storm="rewrite-dialog" aria-labelledby="storm-rewrite-title">
       <h3 id="storm-rewrite-title">AI 改写</h3>
       <p>你可以用特定方法整理此页。生成进度和稿件会显示在右上角的「整理版本」中。</p>
@@ -404,12 +512,14 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     #storm-reader .storm-head button{padding:4px 8px;font-size:12px;line-height:1.5;white-space:nowrap}
     #storm-reader .storm-index{display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:8px;overflow:auto}
     #storm-reader :is(.storm-index,.storm-pager,.storm-tabs) button{font-size:inherit}
-    #storm-reader .storm-index button{position:relative;flex-shrink:0}
+    #storm-reader .storm-index button{position:relative;flex-shrink:0;min-block-size:40px;min-inline-size:40px;padding-block:5px;line-height:1.25;font-variant-numeric:tabular-nums}
+    #storm-reader .storm-index button[data-merged]{padding-inline:3px;font-size:clamp(13px,.78vw,15px);overflow-wrap:anywhere}
     #storm-reader .storm-index button[aria-current=page]{font-weight:700;box-shadow:inset 3px 0 #a6ceff}
     #storm-reader .storm-index button::after{position:absolute;top:0;right:3px;font-size:11px;font-weight:700}
     #storm-reader .storm-index button[data-state=complete]::after{content:"✓";color:#187747}
     #storm-reader .storm-index button[data-state=running]::after{content:"●";color:#a7580b;animation:storm-pulse 1.4s ease-in-out infinite}
-    #storm-reader .storm-index button[data-state=queued]::after{content:"·";color:#546982}
+    #storm-reader .storm-index button[data-state=queued]::after{content:"◷";color:#546982}
+    #storm-reader .storm-index button[data-state=paused]::after{content:"Ⅱ";color:#546982}
     #storm-reader .storm-index button[data-state=failed]::after{content:"!";color:#b33b32}
     #storm-reader .storm-index button[aria-current=page]::after{color:#fff}
     @keyframes storm-pulse{50%{opacity:.32}}
@@ -420,7 +530,9 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     #storm-reader .storm-tabs,#storm-reader .storm-tools{display:flex;align-items:center;gap:6px}
     #storm-reader .storm-tabs{justify-content:space-between;flex-wrap:wrap}
     #storm-reader .storm-tools{margin-inline-start:auto;max-width:100%;flex-wrap:wrap;justify-content:flex-end}
-    #storm-reader [data-storm=batch]{white-space:nowrap;font-variant-numeric:tabular-nums}
+    #storm-reader .storm-batch-action{display:inline-flex;align-items:center;justify-content:center;gap:.35em;white-space:nowrap;font-variant-numeric:tabular-nums}
+    #storm-reader .storm-batch-icon{font-size:1.2em;line-height:1;color:#843bd1;background:linear-gradient(135deg,#2c8de8 12%,#983ee8 46%,#e74f9b 68%,#f9bc52 86%);background-clip:text;-webkit-text-fill-color:transparent}
+    @media(forced-colors:active){#storm-reader .storm-batch-icon{-webkit-text-fill-color:currentColor}}
     #storm-reader .storm-modes{display:flex;gap:2px;padding:2px;background:#f3f6fc;border:1px solid #dbe5f4;border-radius:9px}
     #storm-reader .storm-modes button{border:0;background:transparent;box-shadow:none;white-space:nowrap}
     #storm-reader .storm-modes button[aria-pressed=true]{background:#2352a9;color:#fff}
@@ -431,6 +543,8 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     #storm-reader .storm-versions summary{padding:6px 7px;border:1px solid #d1dced;border-radius:7px;color:#23436e;cursor:pointer;white-space:nowrap}
     #storm-reader .storm-version-list{position:absolute;z-index:2;inset-inline-end:-55px;top:calc(100% + 6px);display:grid;gap:4px;width:min(260px,calc(100cqw - 24px));max-height:220px;overflow:auto;padding:6px;border:1px solid #d1dced;border-radius:9px;background:#fff;box-shadow:0 8px 22px #142b4a26}
     #storm-reader .storm-version-list button{text-align:start;overflow-wrap:anywhere}
+    #storm-reader .storm-version-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px}
+    #storm-reader button.storm-delete{color:#a12525}
     #storm-reader .storm-version-list small{display:block;margin-top:2px}
     #storm-reader:has(.zy-assistant-launcher) .storm-content{padding-bottom:48px}
     :host([data-storm-reading]) #ai-resume,:host([data-ai-workspace]) #storm-reader .zy-assistant-launcher{display:none!important}
@@ -466,6 +580,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     #storm-reader .storm-ppt[data-ppt-panning]{cursor:grabbing}
     #storm-reader .storm-ppt figcaption{color:#435873}
     #storm-reader .storm-pager{padding:clamp(8px,.45vw,12px);justify-content:center}
+    #storm-reader .storm-pager select{max-width:100%;font:inherit;color:inherit;background:inherit;border:1px solid #d1dced;border-radius:7px;padding:5px}
     #storm-reader [data-storm=ppt-controls]{justify-content:center;font-size:clamp(12px,.65vw,15px)}
     #storm-reader .storm-splitter{position:absolute;inset-block:0;right:calc(-1 * var(--storm-gap));width:var(--storm-gap);cursor:col-resize;touch-action:none;pointer-events:auto;display:grid;place-items:center}
     #storm-reader .storm-splitter::after{content:'';width:4px;height:36px;border-radius:4px;background:#9cb4d2}
@@ -496,26 +611,33 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     #storm-reader .storm-line .storm-translate{padding:3px 6px;border-color:transparent;color:#405674;white-space:nowrap}
     #storm-reader .storm-line .storm-translation{margin-top:4px;color:#405674;font-size:13px}
     #storm-reader .storm-reference{display:flex;gap:6px;flex-wrap:wrap;color:#506783;margin-top:7px}
-    #storm-reader .storm-summary{color:#193664;padding:12px 0;margin-bottom:2px}
-    #storm-reader .storm-summary-line{display:grid;gap:5px}
+    #storm-reader .storm-summary{color:#193664;padding:8px 0 14px;margin-bottom:2px}
+    #storm-reader .storm-summary-line{display:grid;gap:5px;padding:8px 12px;border-inline-start:3px solid #5378b2;background:#eff4ff;border-radius:0 7px 7px 0}
     #storm-reader .storm-summary h3{flex:none;font-size:12px;font-weight:600;color:#405674}
     #storm-reader .storm-summary .storm-topic{font-size:clamp(20px,4.2cqi,27px);font-weight:750;line-height:1.4}
     #storm-reader .storm-summary details{margin-top:7px;font-size:13px;color:#405674}
     #storm-reader .storm-summary details p{margin-top:4px}
     #storm-reader .storm-content summary{cursor:pointer}
     #storm-reader .storm-note{display:grid;grid-template-columns:minmax(0,1fr);row-gap:7px;padding:16px 0;border-bottom:1px solid #edf2f8}
-    #storm-reader .storm-note-copy{min-width:0;font-size:clamp(15px,2.75cqi,17px);line-height:1.85;user-select:text}
-    #storm-reader .storm-note-actions{justify-self:end;display:flex;gap:4px}
-    #storm-reader .storm-note-actions button{display:grid;place-items:center;width:30px;height:30px;padding:0;border-color:transparent;background:transparent;color:#526c91;font-size:17px;line-height:1}
+    #storm-reader .storm-note-copy{--storm-action-width:28px;--storm-action-height:26px;--storm-action-gap:2px;min-width:0;font-size:clamp(15px,2.75cqi,17px);line-height:1.85;user-select:text}
+    #storm-reader .storm-note-actions{display:inline-flex;gap:var(--storm-action-gap);user-select:none}
+    #storm-reader .storm-note-actions button{display:grid;place-items:center;width:var(--storm-action-width);height:var(--storm-action-height);padding:0;border-color:transparent;background:transparent;color:#526c91;font-size:17px;line-height:1}
+    #storm-reader .storm-note-quote::before{content:"❞"}
+    #storm-reader .storm-note-ask::before{content:"✦"}
     #storm-reader .storm-note-actions button:hover,#storm-reader .storm-note-actions button[aria-expanded=true]{background:#edf3ff;border-color:#c8d7f0;color:#23436e}
     #storm-reader .storm-note-actions button:focus-visible{outline:2px solid #466cb2;outline-offset:1px}
     #storm-reader .storm-summary + .storm-note{padding-top:0}
-    #storm-reader .storm-summary + .storm-note .storm-note-copy > p:first-child{padding:8px 12px;border-inline-start:3px solid #5378b2;background:#eff4ff;border-radius:0 7px 7px 0}
     #storm-reader .storm-refs{grid-column:1/-1;margin-top:9px;padding:1px 10px;border-inline-start:2px solid #a9c0e4;border-radius:0 7px 7px 0;background:#f4f7fc;color:#405674;font-size:13px}
     #storm-reader .storm-refs .storm-line{gap:7px;padding:5px 0;border-bottom-color:#e3ebf7}
     #storm-reader .storm-refs .storm-line:last-child{border-bottom:0}
     #storm-reader .storm-note-copy > *{margin-block:0}
     #storm-reader .storm-note-copy > * + *{margin-block-start:13px}
+    #storm-reader .storm-note-copy > .storm-note-actions{display:flex;width:max-content;margin-block:4px 0;margin-inline:auto 0}
+    /* Reserve room on the final text line and align the buttons with the paragraph edge. */
+    #storm-reader .storm-note-copy :has(> .storm-note-action-slot){position:relative;text-wrap:pretty}
+    #storm-reader .storm-note-action-slot{display:inline-block;inline-size:calc(2 * var(--storm-action-width) + var(--storm-action-gap));block-size:var(--storm-action-height);margin-inline-start:6px;vertical-align:middle}
+    #storm-reader .storm-note-action-slot:has(button:only-child){inline-size:var(--storm-action-width)}
+    #storm-reader .storm-note-action-slot > .storm-note-actions{position:absolute;inset-inline-end:0}
     #storm-reader .storm-note-copy :is(h2,h3,h4){font-size:1.16em;line-height:1.45;font-weight:750;color:#193664}
     #storm-reader .storm-note-copy :is(h2,h3,h4) + *{margin-block-start:7px}
     #storm-reader .storm-note-copy :is(ul,ol){padding-inline-start:1.5em}
@@ -537,6 +659,10 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       #storm-reader .storm-index{flex-direction:row}
       #storm-reader .storm-splitter{display:none}
       #storm-reader .storm-video{height:clamp(95px,23vh,180px)}
+    }
+    @media(max-width:360px){
+      #storm-reader .storm-head{flex-wrap:wrap}
+      #storm-reader .storm-head .storm-actions{margin-inline-start:auto}
     }`;
   shadow.append(style,pane);
   if(launcher){
@@ -561,6 +687,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     return [Math.floor(seconds/60),seconds%60].map(part=>String(part).padStart(2,'0')).join(':');
   };
   let opened=false, course='', selected=0, mode='standard', noteMode='standard', data=null, source=null, viewKey='', viewPage='', video=null;
+  let originalView=null, slideRanges=[], scanKey=null, slideScan=null, rangesChanged=false;
   let automaticVersion=true, preferredVersion=null;
   const selectedVersions=new Map();
   let lastImage='', pendingOpen=false, pendingBookmark=null, savedBookmark='';
@@ -638,7 +765,9 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
   function savePosition(){
     const page=pageNow();
     if(!page||pendingBookmark)return;
-    const bookmark=slideBookmark(page), key=JSON.stringify(bookmark);
+    const bookmark=slideBookmark(page);
+    if(originalView!==null)bookmark.original=true;
+    const key=JSON.stringify(bookmark);
     if(savedBookmark===key)return;
     savedBookmark=key;
     setValue?.(positionKey(course),bookmark);
@@ -649,6 +778,8 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
   const captionRequests=new Map();
   let groupedSupported=false;
   const versions=new Map();
+  const deleteDialog=$('delete-dialog');
+  let deleteTarget=null;
   const pageHashes=new Map();
   const noteCache=new Map(), pendingStatuses=new Map();
   let prefetchTimer=0, prefetching=null, prefetchAgain=false;
@@ -815,6 +946,8 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     batchSetup=batchPlan=null;
     if(batchDialog.open)batchDialog.close();
     if($('rewrite-dialog').open)$('rewrite-dialog').close();
+    if(deleteDialog.open)deleteDialog.close();
+    if(slideScan){slideScan.controller.abort();slideScan=null;scanKey=null;}
     $('versions').open=false;
     $('previews').hidden=true;
     video?.removeEventListener('play',quiet,true);
@@ -839,6 +972,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     activeFocus=shadow.activeElement||doc.activeElement;
     if(activeFocus===doc.body)activeFocus=entry;
     pendingBookmark=getValue?.(positionKey(snapshot.course),null);
+    if(pendingBookmark)originalView=pendingBookmark.original?pendingBookmark.index:null;
     savedBookmark='';
     setReadingMode(true);
     nativePlaying=!!snapshot.video&&!snapshot.video.paused;
@@ -848,7 +982,10 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     update(true);
     $('close').focus();
   }
-  function pageNow(){return data?.pages[selected];}
+  function pageNow(){
+    const group=data?.pages[selected];
+    return group?.members?.find(page=>page.index===originalView)||group;
+  }
   function linesNow(){return pageNow()?.cues||data?.unassigned||[];}
   function captionIssue(page){
     if(!page)return '等待 PPT 加载并匹配本页原字幕。';
@@ -858,16 +995,43 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       ?'本页暂无匹配的原字幕，匹配后可整理。'
       :'等待学校原字幕，匹配到本页后可整理。';
   }
-  function latestPages(){
+  function latestPageData(){
     const snapshot=read();
-    if(scopeKey(snapshot)!==routeKey)return [];
-    return sameSources(snapshot,source)?data.pages:
-      groupPages(snapshot.slides,snapshot.cues,snapshot.videoTime,snapshot.pptOffset).pages;
+    if(scopeKey(snapshot)!==routeKey)return;
+    return sameSources(snapshot,source)&&!rangesChanged?data:
+      groupPages(snapshot.slides,snapshot.cues,snapshot.videoTime,snapshot.pptOffset,
+        snapshot.signature===scanKey?slideRanges:[]);
+  }
+  function sourcePage(page,current){
+    return page.members?current?.pages.find(group=>group.index===page.index&&group.members):current?.originals[page.index];
+  }
+  function scanSlides(snapshot){
+    if(snapshot.signature===scanKey)return;
+    slideScan?.controller.abort();
+    scanKey=snapshot.signature;
+    slideRanges=[];
+    rangesChanged=true;
+    slideScan=null;
+    if(!readSlideImage||snapshot.slides.length<2)return;
+    const controller=new AbortController(), {signal}=controller;
+    const scan={controller};
+    slideScan=scan;
+    scan.promise=findSlideRanges(snapshot.slides,async slide=>{
+      const image=await readSlideImage(slide,signal);
+      signal.throwIfAborted();
+      return slideFingerprint(doc,image);
+    },signal).then(ranges=>{
+      if(slideScan!==scan||!ranges.length)return;
+      slideRanges=ranges;
+      rangesChanged=true;
+      if(!batch)update();
+    }).catch(()=>{}).finally(()=>{if(slideScan===scan)slideScan=null;});
   }
   function currentSlide(){
     const page=pageNow();
     if(!opened||!page||source?.course!==read().course)return null;
-    return {url:page.slide.url,index:page.index,time:page.slide.time,title:source.title,
+    const imagePage=page.members?.at(-1)||page;
+    return {url:imagePage.slide.url,index:imagePage.index,time:imagePage.slide.time,title:source.title,
       imageElement:$('image'),viewportElement:$('ppt')};
   }
   function showQuestion(trigger,paragraph){
@@ -877,10 +1041,11 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     const transcript=captions.map(line=>'['+captionTime(line.start)+'] '+line.text).join('\n');
     const glossary=String(getGlossary?.()||'').trim().slice(0,1000);
     const quote=paragraph?(paragraph.excerpt||paragraph.text):'';
-    const captionLabel=paragraph?.sharedCues?'本组对应':paragraph?.related.length?'本段对应':'本页老师';
+    const range=pageNumber(pageNow());
+    const captionLabel=paragraph?.sharedCues?'本组对应':paragraph?.related.length?'本段对应':pageNow().members?'整组老师':'本页老师';
     const preset=notePrompt(mode==='raw'?noteMode:mode)?.preset;
     const context=[paragraph?'【'+(paragraph.excerpt?'选中文字':'讲稿原文')+'】\n'+quote:'',
-      '课程：'+slide.title,'课件页码：PPT 第 '+(slide.index+1)+' 页',
+      '课程：'+slide.title,'课件页码：PPT 第 '+range+' 页'+(pageNow().members?'（附第 '+(slide.index+1)+' 页原图）':''),
       glossary?'【本课程术语表】\n'+glossary:'',
       transcript?'【'+captionLabel+'原字幕】\n'+transcript.slice(0,5400)+(transcript.length>5400?'\n（字幕仅附前段。）':''):'',
     ].filter(Boolean).join('\n');
@@ -888,7 +1053,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       trigger.setAttribute('aria-expanded','false');
       if(opened&&restoreFocus)(trigger.isConnected?trigger:$('ask')).focus({preventScroll:true});
     };
-    const question=paragraph?'请讲解第 '+(slide.index+1)+' 页讲稿第 '+paragraph.number+' 段'+(paragraph.excerpt?'中选中的文字。':'。'):'';
+    const question=paragraph?'请讲解第 '+range+' 页讲稿第 '+paragraph.number+' 段'+(paragraph.excerpt?'中选中的文字。':'。'):'';
     if(openQuestion({slide,context,hasCaptions:captions.length>0,paragraph:paragraph?.number,excerpt:paragraph?.excerpt,
       question,quote,prompt:preset?.scope==='historical'?undefined:preset,onClose}))
       trigger.setAttribute('aria-expanded','true');
@@ -899,10 +1064,13 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     else if(generate)void requestNote(submit);
   }
   function pageInput(page,lesson=course){
-    return {lesson,page:String(page.index)+':'+String(page.slide.time),cues:page.cues.map(line=>line.text)};
+    const last=page.members?.at(-1);
+    const id=String(page.index)+':'+String(page.slide.time);
+    return {lesson,page:last?id+'-'+last.index+':'+last.slide.time:id,cues:page.cues.map(line=>line.text)};
   }
   async function pageTerms(page){
-    try{return (await getTerms(page.slide,page.index)||'').slice(0,1600);}
+    const imagePage=page.members?.at(-1)||page;
+    try{return (await getTerms(imagePage.slide,imagePage.index)||'').slice(0,1600);}
     catch{return '';}
   }
   function pageKey(input){return JSON.stringify([input.lesson,input.page,input.cues]);}
@@ -970,7 +1138,8 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       fresh.forEach((id,index)=>{
         const pending=states.then(result=>{
           const state=result[index];
-          if(sameScope()&&state?.id===id&&state.state==='complete'&&state.note)cacheNote(id,state);
+          if(!sameScope()||pendingStatuses.get(id)!==pending)return {state:'missing'};
+          if(state?.id===id&&state.state==='complete'&&state.note)cacheNote(id,state);
           return state;
         }).finally(()=>{if(pendingStatuses.get(id)===pending)pendingStatuses.delete(id);});
         pendingStatuses.set(id,pending);
@@ -985,7 +1154,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       if(!opened||account!==gateway.credential())return;
       if(prefetching){prefetchAgain=true;return;}
       const ids=[0,1,-1,2,-2].map(offset=>{
-        const page=data?.pages[selected+offset];
+        const page=offset===0?pageNow():data?.pages[selected+offset];
         return page&&records(page)?.get(offset===0?noteMode:noteModeFor(page));
       })
         .filter(record=>record?.state==='complete'&&record.id&&!noteCache.has(record.id)&&!pendingStatuses.has(record.id))
@@ -1053,7 +1222,8 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
   }
   function refreshVersions(force=false){
     if(!account||!data)return;
-    const pages=data.pages.filter(page=>page.cues.length).map(page=>pageInput(page)), keys=pages.map(pageKey);
+    const pages=[...data.originals,...data.pages.filter(page=>page.members)]
+      .filter(page=>page.cues.length).map(page=>pageInput(page)), keys=pages.map(pageKey);
     const key=JSON.stringify(keys);
     if(!pages.length||key===versionKey&&(!force||versionRequest))return versionRequest;
     versionKey=key;
@@ -1065,9 +1235,9 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
         return [await pageHashes.get(key),pages[index]];
       }));
       for(let index=0;index<tasks.length;index+=150){
-        if(owner!==account||owner!==gateway.credential()||lesson!==course)return;
+        if(versionRequest!==pending||owner!==account||owner!==gateway.credential()||lesson!==course)return;
         const group=tasks.slice(index,index+150), result=await gateway.storm.pages(group.map(pair=>pair[0]));
-        if(owner!==account||owner!==gateway.credential()||lesson!==course)return;
+        if(versionRequest!==pending||owner!==account||owner!==gateway.credential()||lesson!==course)return;
         for(const [hash,input] of group){
           for(const record of result.pages?.[hash]||[]){
             const previous=versions.get(pageKey(input))?.get(record.style);
@@ -1097,23 +1267,21 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     versionRequest=pending;
     return pending;
   }
-  function statusFor(page){
-    const items=[...records(page)?.values()||[]];
-    const finished=items.filter(item=>item.state==='complete').length;
-    const queued=queuedFor(page);
-    const state=items.some(item=>item.state==='running')?'running':queued?'queued':finished?'complete':items.some(item=>item.state==='failed')?'failed':'';
-    const label={running:'AI 整理中',queued:'批量排队中',complete:'AI 整理已完成',failed:'AI 整理失败'}[state];
-    return {state,label:[label,finished?finished+' 份稿件':''].filter(Boolean).join('，')};
-  }
   function renderRailStatus(){
     if(!data)return;
+    const version=styleFor(noteMode)?.label||records(pageNow())?.get(noteMode)?.label;
+    const labels={running:'AI 整理中',queued:'批量排队中',complete:'AI 整理已完成',failed:'AI 整理失败',paused:'AI 整理已暂停'};
     for(const button of $('index').children){
       const page=data.pages[Number(button.dataset.pageIndex)];
       if(!page)continue;
-      const {state,label}=statusFor(page);
-      button.dataset.state=state;
-      button.setAttribute('aria-label','第 '+(page.index+1)+' 页'+(label?'，'+label:''));
-      button.title=(page.start===null?'本页暂无切页时间':captionTime(page.start))+(label?' · '+label:'');
+      const record=records(page)?.get(noteMode);
+      const queued=batch?.style.key===noteMode&&queuedFor(page)&&!['running','complete'].includes(record?.state);
+      const state=queued?'queued':record?.state;
+      const label=labels[state];
+      button.dataset.state=label?state:'';
+      button.setAttribute('aria-label','第 '+pageNumber(page)+' 页'+(label?'，'+label:''));
+      const time=page.start===null?'本页暂无切页时间':captionTime(page.start);
+      button.title=[time,record?.label||version,label||'未整理'].filter(Boolean).join(' · ');
     }
   }
   function fillStyleSelect(select){
@@ -1136,6 +1304,64 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     }
     return items;
   }
+  function forgetVersion(input,item){
+    const key=pageKey(input), items=versions.get(key);
+    if(items?.get(item.style)?.id===item.id){
+      items.delete(item.style);
+      if(!items.size)versions.delete(key);
+    }
+    noteCache.delete(item.id);
+    noteCache.delete(JSON.stringify([key,item.style]));
+    pendingStatuses.delete(item.id);
+  }
+  function openDelete(item){
+    if(!account||account!==gateway.credential()||!pageNow())return;
+    deleteTarget={item,input:pageInput(pageNow()),sameScope:currentNoteScope(),busy:false};
+    $('delete-name').textContent='确定删除「'+item.label+'」？删除后可重新整理。';
+    $('delete-status').textContent='';
+    $('delete-confirm').disabled=false;
+    $('delete-cancel').disabled=false;
+    deleteDialog.showModal();
+  }
+  $('delete-confirm').onclick=async()=>{
+    const target=deleteTarget;
+    if(!target?.sameScope()||target.busy)return;
+    const {item,input,sameScope}=target;
+    target.busy=true;
+    $('delete-confirm').disabled=true;
+    $('delete-cancel').disabled=true;
+    $('delete-status').textContent='正在删除…';
+    try{
+      const result=await gateway.storm.remove(item.id);
+      if(!sameScope())return;
+      if(result?.state!=='missing'||result.id!==item.id)throw Error('未确认删除结果，请重试。');
+      versionRequest=null;
+      versionKey='';
+      forgetVersion(input,item);
+      if(deleteDialog.open&&deleteTarget===target)deleteDialog.close();
+      if(opened&&matchesInput(pageNow(),pageKey(input))&&mode===item.style){
+        selectedVersions.delete(viewPage);
+        if(preferredVersion===item.style)preferredVersion=null;
+        automaticVersion=true;
+        changeMode(noteModeFor(pageNow(),viewPage));
+      }
+      renderVersions();
+      renderRailStatus();
+      updateCourseStart();
+      if(batchDialog.open)renderBatch();
+    }catch(error){
+      if(deleteDialog.open&&deleteTarget===target){
+        $('delete-status').textContent=error.message||'删除失败，请重试。';
+        $('delete-confirm').disabled=false;
+        $('delete-cancel').disabled=false;
+      }
+    }finally{target.busy=false;}
+  };
+  $('delete-cancel').onclick=()=>deleteDialog.close();
+  deleteDialog.addEventListener('close',()=>{
+    if(deleteDialog.open)return;
+    if(opened)$($('versions').hidden?'ai':'versions-title').focus({preventScroll:true});
+  });
   function renderVersions(){
     if($('rewrite-dialog').open)updateRewriteAction();
     const details=$('versions'), list=$('version-list'), items=pageVersions(pageNow());
@@ -1145,7 +1371,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     const active=items.get(mode);
     details.title=active?.label||'查看本页整理版本';
     const labels={queued:'排队中',running:'整理中',complete:'已完成',failed:'可重试',paused:'已暂停'};
-    const key=JSON.stringify([mode,[...items.values()].map(({style,label,state})=>[style,label,state])]);
+    const key=JSON.stringify([pageNumber(pageNow()),mode,[...items.values()].map(({id,style,label,state})=>[id,style,label,state])]);
     if(list.dataset.options===key)return;
     list.dataset.options=key;
     const focused=shadow.activeElement?.dataset.stormVersion;
@@ -1160,9 +1386,18 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
         chooseStyle(item.style);
         $('versions-title').focus({preventScroll:true});
       };
-      return button;
+      const row=el('div','','storm-version-row');
+      row.append(button);
+      if(item.state==='complete'&&item.id&&gateway.storm.remove){
+        const remove=el('button','删除','storm-delete');
+        remove.type='button';
+        remove.setAttribute('aria-label','删除「'+item.label+'」');
+        remove.onclick=()=>openDelete(item);
+        row.append(remove);
+      }
+      return row;
     }));
-    if(focused)[...list.children].find(button=>button.dataset.stormVersion===focused)?.focus({preventScroll:true});
+    if(focused)[...list.querySelectorAll('[data-storm-version]')].find(button=>button.dataset.stormVersion===focused)?.focus({preventScroll:true});
   }
   function updateRewriteAction(){
     const existing=records(pageNow())?.get($('rewrite-prompt').value)?.state==='complete';
@@ -1352,12 +1587,11 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
         root.ZhiyunLearning.renderMarkdown(doc,copy,standard?readingMarkdown(paragraph.text):paragraph.text,
           {renderDiagrams:false,splitParagraphs:standard||!paragraph.text.includes('\n')});
         block.append(copy);
-        const actions=el('div','','storm-note-actions');
-        if(related.length||openQuestion)block.append(actions);
+        const actions=el('span','','storm-note-actions');
         if(related.length){
           const refs=el('div','','storm-refs');
           refs.id='storm-refs-'+number;refs.hidden=true;
-          const quote=el('button','❞');
+          const quote=el('button','','storm-note-quote');
           quote.type='button';quote.title=paragraph.sharedCues?'核对原稿这一组的字幕':'核对原字幕（'+related.length+' 句）';
           quote.setAttribute('aria-label','核对第 '+number+' 段原字幕（'+(paragraph.sharedCues?'本组 ':'')+related.length+' 句）');
           quote.setAttribute('aria-controls',refs.id);
@@ -1371,7 +1605,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
           block.append(refs);
         }
         if(openQuestion){
-          const ask=el('button','✦');
+          const ask=el('button','','storm-note-ask');
           ask.type='button';ask.title='立即讲解这段讲稿。选中文字后点击，可优先讲解所选内容。';
           ask.setAttribute('aria-label','问讲稿第 '+number+' 段');
           ask.setAttribute('aria-expanded','false');
@@ -1385,6 +1619,14 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
             showQuestion(ask,{number,text:paragraph.text,related:relatedLines(),sharedCues:paragraph.sharedCues,excerpt:selected});
           };
           actions.append(ask);
+        }
+        if(actions.childElementCount){
+          const tail=copy.querySelector(':scope > :is(p,h2,h3,h4,blockquote):last-child, :scope > :is(ul,ol):last-child > li:last-child');
+          if(tail){
+            const slot=el('span','','storm-note-action-slot');
+            slot.append(actions);
+            tail.append(slot);
+          }else copy.append(actions);
         }
         content.append(block);
       }
@@ -1409,15 +1651,20 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       pages.dataset.storm='course-pages';
       intro.append(el('h3','本课还没有 AI 整理稿'),pages);
       empty.append(intro);
+      const launchBatch=action(batchLabel,event=>void openBatch(event.currentTarget),empty);
+      launchBatch.classList.add('storm-batch-action');
+      launchBatch.setAttribute('aria-haspopup','dialog');
+      launchBatch.insertAdjacentHTML('afterbegin',batchIcon);
+    }else if(state.state==='failed'||state.state==='paused'){
+      const actionText=state.state==='failed'?'重试整理本页':'继续整理本页';
+      const explain=action(actionText,()=>void requestNote(true),empty);
+      explain.dataset.storm='explain';
+      explain.title='整理成功后计 1 次 AI 问答额度';
+      const hint=el('p',style.preset?'用「'+style.label+'」整理本页，成功后计 1 次 AI 问答额度。':
+        '整理成功后计 1 次 AI 问答额度。');
+      hint.dataset.storm='explain-hint';
+      empty.append(hint);
     }
-    const actionText={failed:'重试整理本页',paused:'继续整理本页'}[state.state]||'讲解此页';
-    const explain=action(actionText,()=>void requestNote(true),empty);
-    explain.dataset.storm='explain';
-    explain.title='整理成功后计 1 次 AI 问答额度';
-    const hint=el('p',style.preset?'用「'+style.label+'」整理本页，成功后计 1 次 AI 问答额度。':
-      '整理成功后计 1 次 AI 问答额度。');
-    hint.dataset.storm='explain-hint';
-    empty.append(hint);
     content.append(empty);
     updateCourseStart();
   }
@@ -1521,11 +1768,14 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
         const result=await readNoteStatuses([saved.id])[0];
         if(result.state!=='missing'){await readState(result);return;}
         if(!still())return;
+        forgetVersion(input,saved);
+        renderVersions();
+        renderRailStatus();
       }
       if(!styleFor(picked)){renderNote({state:'missing',error:'此版本的提示词已停用，可浏览仍保存的历史稿件。'});return;}
       const terms=await pageTerms(page);
       if(!sameScope()||!generate&&!still())return;
-      if(!matchesInput(latestPages()[page.index],inputKey)){
+      if(!matchesInput(sourcePage(page,latestPageData()),inputKey)){
         if(still())update();
         return;
       }
@@ -1548,6 +1798,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     $('ai').setAttribute('aria-pressed',String(mode!=='raw'));
     $('content').scrollTop=0;
     renderVersions();
+    renderRailStatus();
     if(mode!=='raw')void requestNote(generate);
     else{
       $('content').replaceChildren();
@@ -1564,9 +1815,10 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
   function pick(index,fromWheel=false){
     if(!fromWheel)resetWheel();
     if(!pageNow())return;
-    if(index===selected||index<0||index>=data.pages.length){centerIndexPage();return;}
+    if(index<0||index>=data.pages.length||index===selected&&originalView===null){centerIndexPage();return;}
     pendingBookmark=null;
     selected=index;
+    originalView=null;
     viewKey='';
     update(true);
   }
@@ -1578,7 +1830,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     const select=$('batch-prompt');
     if(!batch)fillStyleSelect(select);
     const style=styleFor(select.value)||standardStyle;
-    const eligible=candidates(style), current=pageNow();
+    const eligible=candidates(style), current=data?.pages[selected];
     const include=$('batch-include-current');
     $('batch-current').hidden=!!batch||!!batchSetup||!eligible.includes(current);
     batchPlan=batch||batchSetup||!batchDialog.open?null:{style,pages:eligible.filter(page=>include.checked||page!==current)};
@@ -1588,7 +1840,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       eligible.length?'当前页已排除，暂无其他待整理页。':
       data?.pages.some(page=>page.cues.length)?'当前提示词下，暂无需要提交的页面。':'等学校字幕与课件匹配后可以开始整理。';
     const unmatched=waiting?'另有 '+waiting+' 页暂未匹配到原字幕，匹配后可整理。':'';
-    const message=batchSetup?'正在读取提示词和已有讲稿…':
+    const message=batchSetup?(slideScan?'正在比较相邻 PPT 并读取已有讲稿…':'正在读取提示词和已有讲稿…'):
       batch?batchMessage:[batchMessage,batchNotice,estimate,unmatched].filter(Boolean).join('\n');
     if(status.textContent!==message)status.textContent=message;
     renderVersions();
@@ -1597,7 +1849,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     $('batch-stop').hidden=!batch;
     $('batch-activity').hidden=!batch;
     $('batch-close').textContent=batch?'收起':'关闭';
-    $('batch').textContent=batch?'批量整理 '+batch.done+' / '+batch.total:'批量 AI 整理';
+    $('batch-label').textContent=batch?'批量整理 '+batch.done+' / '+batch.total:batchLabel;
     $('close').title=batch?'返回普通回放后，本次批量整理会继续进行。':'';
     updateCourseStart();
   }
@@ -1617,7 +1869,11 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     $('batch-include-current').checked=true;
     batchDialog.showModal();
     renderBatch();
-    const [catalog,savedVersions,grouped]=await Promise.allSettled([loadStyles(true),refreshVersions(),gateway.storm.grouped()]);
+    const saved=async()=>{
+      await slideScan?.promise;
+      return refreshVersions();
+    };
+    const [catalog,savedVersions,grouped]=await Promise.allSettled([loadStyles(true),saved(),gateway.storm.grouped()]);
     if(batchSetup!==request||!batchDialog.open||request.owner!==gateway.credential()||request.route!==routeKey)return;
     batchSetup=null;
     groupedSupported=grouped.status==='fulfilled'&&!!grouped.value;
@@ -1633,11 +1889,12 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
   function finishBatchQueue(work,message){
     const current=pageNow(), queued=queuedFor(current)&&mode===work.style.key;
     for(const [index,key] of work.queue){
-      const page=data.pages[index];
+      const page=data.pages.find(page=>page.index===index);
       if(!matchesInput(page,key)||records(page)?.get(work.style.key)?.state==='running')continue;
       remember(pageInput(page,work.course),work.style,{state:'paused',error:message});
     }
     batch=null;
+    if(opened&&rangesChanged)update();
     if(opened&&queued){
       const record=records(current)?.get(mode);
       if(record?.state==='paused')renderNote(record);
@@ -1681,9 +1938,10 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     }
     async function processGroup(entries){
       if(!active())return;
-      const current=latestPages();
+      const current=latestPageData();
       const group=entries.filter(({page,input})=>{
-        if(matchesInput(current[page.index],pageKey(input)))return true;
+        const latest=current?.pages.find(item=>item.index===page.index);
+        if(matchesInput(latest,pageKey(input)))return true;
         work.queue.delete(page.index);
         ++work.skipped;
         ++work.done;
@@ -1799,8 +2057,8 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       panel.replaceChildren(...buttons.map(button=>{
         const index=Number(button.dataset.pageIndex), page=data.pages[index], thumb=el('button'), image=el('img');
         thumb.type='button';
-        thumb.append(el('span','第 '+(index+1)+' 页'),image);
-        image.alt='';image.loading='lazy';image.src=page.slide.url;
+        thumb.append(el('span','第 '+pageNumber(page)+' 页'),image);
+        image.alt='';image.loading='lazy';image.src=(page.members?.at(-1)||page).slide.url;
         if(index===selected)thumb.setAttribute('aria-current','page');
         thumb.onclick=()=>{pick(index);panel.hidden=true;};
         return thumb;
@@ -1826,6 +2084,27 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     return mode==='raw'?JSON.stringify([identity,linesNow(),data.unassigned,issue]):
       JSON.stringify([identity,issue,pageNow()?.cues.map(line=>line.text)]);
   }
+  const originalSelect=$('original-page');
+  originalSelect.onchange=()=>{
+    originalView=originalSelect.value===''?null:Number(originalSelect.value);
+    update(true);
+  };
+  function renderOriginalSelect(group){
+    originalSelect.hidden=!group?.members;
+    if(originalSelect.hidden)return;
+    const label=pageNumber(group);
+    if(originalSelect.dataset.range!==label){
+      const whole=el('option','整组 '+label+' 页');
+      whole.value='';
+      originalSelect.replaceChildren(whole,...group.members.map(member=>{
+        const option=el('option','原第 '+pageNumber(member)+' 页');
+        option.value=member.index;
+        return option;
+      }));
+      originalSelect.dataset.range=label;
+    }
+    originalSelect.value=group.members.some(page=>page.index===originalView)?String(originalView):'';
+  }
   function update(force=false){
     const snapshot=read();
     const keyForRoute=scopeKey(snapshot);
@@ -1833,6 +2112,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       if(routeKey){
         close(false);
         course='';source=null;data=null;selected=0;mode='standard';noteMode='standard';viewKey='';viewPage='';railKey='';versionKey='';batchMessage='';
+        originalView=null;scanKey=null;slideRanges=[];rangesChanged=false;
         automaticVersion=true;
         preferredVersion=null;
         selectedVersions.clear();
@@ -1872,6 +2152,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       batchSetup=batchPlan=null;
       if(batchDialog.open)batchDialog.close();
       if($('rewrite-dialog').open)$('rewrite-dialog').close();
+      if(deleteDialog.open)deleteDialog.close();
       stopBatch();
       versions.clear();versionKey='';versionRequest=null;catalogRequest=null;catalogLoaded=false;styles=[standardStyle];batchMessage='';groupedSupported=false;
       clearNoteCache();
@@ -1886,18 +2167,25 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       nextVersionCheck=performance.now()+4000;
       if([...versions.values()].some(items=>[...items.values()].some(item=>item.state==='running')))void refreshVersions(true);
     }
-    const sourceChanged=!sameSources(snapshot,source);
+    scanSlides(snapshot);
+    const sourceChanged=rangesChanged||!sameSources(snapshot,source);
     if(sourceChanged){
-      data=groupPages(snapshot.slides,snapshot.cues,snapshot.videoTime,snapshot.pptOffset);
+      let index=pageNow()?.index??0;
+      data=groupPages(snapshot.slides,snapshot.cues,snapshot.videoTime,snapshot.pptOffset,slideRanges);
       source=snapshot;
-      selected=Math.min(selected,Math.max(0,data.pages.length-1));
-      if(pendingBookmark&&data.pages.length){
-        const restored=bookmarkIndex(data.pages,pendingBookmark);
-        if(restored>=0){selected=restored;pendingBookmark=null;}
+      rangesChanged=false;
+      if(pendingBookmark&&data.originals.length){
+        const restored=bookmarkIndex(data.originals,pendingBookmark);
+        if(restored>=0){
+          index=restored;
+          originalView=pendingBookmark.original?restored:null;
+          pendingBookmark=null;
+        }
       }
+      selected=Math.max(0,data.pages.findLastIndex(page=>page.index<=index));
     }
     if(!sourceChanged&&!force&&previousAccount===account)return;
-    const page=pageNow(), pageIdentity=JSON.stringify(page?slideBookmark(page):null);
+    const group=data.pages[selected], page=pageNow(), pageIdentity=JSON.stringify(page?slideBookmark(page):null);
     pptView.setPage(snapshot.course,page?pageIdentity:'');
     const samePage=pageIdentity===viewPage;
     if(!samePage){
@@ -1909,7 +2197,8 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     const courseTitle=$('course');
     courseTitle.textContent=courseTitle.title=snapshot.title;
     courseTitle.hidden=!snapshot.title;
-    $('page').textContent=page?(selected+1)+' / '+data.pages.length:'暂无 PPT';
+    $('page').textContent=page?pageNumber(page)+' / '+data.originals.length:'暂无 PPT';
+    renderOriginalSelect(group);
     $('previous').disabled=!page||selected===0;
     $('next').disabled=!page||selected===data.pages.length-1;
     savePosition();
@@ -1921,14 +2210,15 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     if((!samePage||issue)&&$('rewrite-dialog').open)$('rewrite-dialog').close();
     renderVersions();
     $('page-match').textContent=!page?'正在等待读取 PPT。':page.start===null?'本页缺少 PPT 切页时间。':
-      '本页从 '+captionTime(page.start)+' 开始，已分配 '+page.cues.length+' 条原字幕。';
-    const indexKey=JSON.stringify([snapshot.signature,snapshot.pptOffset,data.pages.length]);
+      (page.members?'第 '+pageNumber(page)+' 页':'本页')+'从 '+captionTime(page.start)+' 开始，已分配 '+page.cues.length+' 条原字幕。';
+    const indexKey=JSON.stringify([snapshot.signature,snapshot.pptOffset,slideRanges]);
     if(indexKey!==railKey){
       railKey=indexKey;
-      indexRail.replaceChildren(...data.pages.map(item=>{
-        const button=el('button',String(item.index+1).padStart(2,'0'));
-        button.type='button';button.dataset.pageIndex=item.index;
-        button.onclick=()=>pick(item.index);
+      indexRail.replaceChildren(...data.pages.map((item,index)=>{
+        const button=el('button',pageNumber(item).padStart(2,'0'));
+        button.type='button';button.dataset.pageIndex=index;
+        button.toggleAttribute('data-merged',!!item.members);
+        button.onclick=()=>pick(index);
         return button;
       }));
     }
@@ -1944,8 +2234,8 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     updateCourseStart();
     if(batchDialog.open&&!batch)renderBatch();
     if(!$('previews').hidden)fillPreviews();
-    const image=$('image'), url=page?.slide.url||'';
-    if(url)image.alt='PPT 第 '+(selected+1)+' 页';
+    const image=$('image'), imagePage=page?.members?.at(-1)||page, url=imagePage?.slide.url||'';
+    if(url)image.alt='PPT 第 '+pageNumber(imagePage)+' 页';
     if(url!==lastImage||!image.getAttribute('src')&&url){
       lastImage=url;
       image.hidden=!url;
@@ -2050,7 +2340,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
     const {key}=event;
     if(key!=='ArrowUp'&&key!=='ArrowDown')return;
-    if(batchDialog.open||$('rewrite-dialog').open)return;
+    if(batchDialog.open||$('rewrite-dialog').open||deleteDialog.open)return;
     const target=event.composedPath()[0];
     if(target!==doc.body&&target!==doc.documentElement&&!pane.contains(target))return;
     if(target.isContentEditable||target.closest?.('input,textarea,select,[role="textbox"],[role="combobox"],[role="listbox"],[role="slider"]'))return;
@@ -2061,7 +2351,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
     if(!opened||event.defaultPrevented||event.key!=='Tab'||event.altKey||event.ctrlKey||event.metaKey)return;
     const layers=['ai-learning','ai-questions','ai-capture-session','ai-selection-menu','ai-image-viewer','ai-crop',
       'ai-card-dialog-layer','settings-dialog','web-settings-dialog','gateway-guide','guide-image-viewer'];
-    const dialog=[batchDialog,$('rewrite-dialog')].find(item=>item.open);
+    const dialog=[batchDialog,$('rewrite-dialog'),deleteDialog].find(item=>item.open);
     const scopes=dialog?[dialog]:[pane,...layers.map(id=>shadow.getElementById(id)).filter(Boolean)];
     const focusable=[...shadow.querySelectorAll('button,input,select,textarea,a[href],[tabindex],summary')].filter(node=>
       node.tabIndex>=0&&!node.matches(':disabled')&&node.getClientRects().length&&node.checkVisibility({visibilityProperty:true})&&
@@ -2080,7 +2370,8 @@ function mount({shadow, entry, read, gateway, sync, getTerms, loadSources, onClo
       return element&&!element.hidden;
     }))return;
     event.preventDefault();
-    if($('batch-dialog').open)$('batch-dialog').close();
+    if(deleteDialog.open){if(!deleteTarget?.busy)deleteDialog.close();}
+    else if($('batch-dialog').open)$('batch-dialog').close();
     else if($('rewrite-dialog').open)$('rewrite-dialog').close();
     else if($('versions').open){$('versions').open=false;$('versions-title').focus();}
     else if($('sync').open){$('sync').open=false;$('sync').querySelector('summary').focus();}

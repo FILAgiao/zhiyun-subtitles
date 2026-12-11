@@ -33,7 +33,7 @@ try:
     from .operations_api import OperationsMixin, migrate_operations
     from .analytics_api import AnalyticsMixin, migrate_analytics
     from .speech_stream import SpeechStreams
-    from .storm_notes import StormNotesMixin, migrate_storm_notes, NOTE_FORMAT as STORM_NOTE_FORMAT, NOTE_PATH as STORM_NOTE_PATH, STATUS_PATH as STORM_STATUS_PATH, PAGES_PATH as STORM_PAGES_PATH
+    from .storm_notes import StormNotesMixin, migrate_storm_notes, NOTE_FORMAT as STORM_NOTE_FORMAT, NOTE_PATH as STORM_NOTE_PATH, STATUS_PATH as STORM_STATUS_PATH, PAGES_PATH as STORM_PAGES_PATH, DELETE_PATH as STORM_DELETE_PATH
 except ImportError:
     from admin_api import AdminMixin, Fault, GRANT_FIELDS, PASSWORD_REQUIREMENTS, migrate, translation_limit, valid_new_password
     from prompt_api import PromptMixin, migrate_prompts
@@ -43,7 +43,7 @@ except ImportError:
     from operations_api import OperationsMixin, migrate_operations
     from analytics_api import AnalyticsMixin, migrate_analytics
     from speech_stream import SpeechStreams
-    from storm_notes import StormNotesMixin, migrate_storm_notes, NOTE_FORMAT as STORM_NOTE_FORMAT, NOTE_PATH as STORM_NOTE_PATH, STATUS_PATH as STORM_STATUS_PATH, PAGES_PATH as STORM_PAGES_PATH
+    from storm_notes import StormNotesMixin, migrate_storm_notes, NOTE_FORMAT as STORM_NOTE_FORMAT, NOTE_PATH as STORM_NOTE_PATH, STATUS_PATH as STORM_STATUS_PATH, PAGES_PATH as STORM_PAGES_PATH, DELETE_PATH as STORM_DELETE_PATH
 
 def month(): return time.strftime('%Y-%m',time.gmtime())
 def digest(value): return hashlib.sha256(value.encode()).hexdigest()
@@ -190,7 +190,7 @@ class Gateway(AdminMixin, PromptMixin, StudyMixin, OperationsMixin, AnalyticsMix
     def capabilities(self):
         return {'web_search':os.environ.get('ALLOW_WEB_SEARCH')=='1',
                 'api_versions':[1],'learning_jobs':True,'storm_reading':True,'storm_reading_styles':True,'storm_grouped_notes':True,
-                'storm_note_format':'reading-v3','storm_note_format_latest':STORM_NOTE_FORMAT,
+                'storm_note_format':'reading-v3','storm_note_format_latest':STORM_NOTE_FORMAT,'storm_note_delete':True,
                 'storm_historical_presets':self.storm_historical_presets(),'speech_requires_login':True,
                 'analytics':True,'prompt_catalog':True,'membership':True,'guest_speech':False,'graceful_shutdown':True,
                 'speech_stream':self.speech_streams.configured(),'speech_stream_pcm':True,'ppt_cloud_ocr':ppt_ocr.configured(),
@@ -404,7 +404,7 @@ class Gateway(AdminMixin, PromptMixin, StudyMixin, OperationsMixin, AnalyticsMix
         route=path.split('?',1)[0]
         admin_route=route.startswith('/v1/admin/')
         user=self.admin_auth(token,app,headers) if admin_route else self.auth(token,app,headers,route)
-        if method=='POST' and path in (STORM_NOTE_PATH,STORM_STATUS_PATH,STORM_PAGES_PATH):
+        if method=='POST' and path in (STORM_NOTE_PATH,STORM_STATUS_PATH,STORM_PAGES_PATH,STORM_DELETE_PATH):
             return self.storm_note(user['id'],app,path,body)
         if method=='POST' and path in ('/v1/learning/jobs/poll','/v1/learning/jobs/cancel'):
             return self.learning_job(user['id'],app,path,body)

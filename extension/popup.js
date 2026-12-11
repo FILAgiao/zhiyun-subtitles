@@ -13,11 +13,12 @@
     await chrome.tabs.create({url:'https://47.77.182.216.sslip.io/gateway/account?tab=register&login=1'});
     window.close();return;
    }
-   status.textContent='请在已授权的网页上打开完整设置。';
+   status.textContent=type==='zy-capture-page'?'请在已授权的网页上使用随意摘。':'请在已授权的网页上打开完整设置。';
   }catch(_){status.textContent='暂时无法打开，请重试。';}
  }
  document.getElementById('full-settings').onclick=()=>void open('zy-open-settings');
  document.getElementById('open-account').onclick=()=>void open('zy-open');
+ document.getElementById('open-capture').onclick=()=>void open('zy-capture-page');
  try{
   const values=await chrome.storage.local.get(['capture-launcher-visible','middle-capture-scope','ai-learning-settings-v1']);
   const preferences=ZYCapturePreferences.create((key,fallback)=>values[key]??fallback,async(key,value)=>{

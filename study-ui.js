@@ -86,7 +86,7 @@ function mountSettingsShell({shadow,tabs,onOpen=()=>{},onClose=()=>{}}){
  dialog.addEventListener('keydown',event=>{
   if(event.key==='Escape'){event.preventDefault();event.stopPropagation();close();}
   if(event.key==='Tab'){
-   const controls=[...$('settings-card').querySelectorAll('button,input,select,textarea,summary,[tabindex="0"]')].filter(el=>!el.disabled&&el.getClientRects().length&&el.tabIndex>=0);
+   const controls=[...$('settings-card').querySelectorAll('a[href],button,input,select,textarea,summary,[tabindex="0"]')].filter(el=>!el.disabled&&el.getClientRects().length&&el.tabIndex>=0);
    const index=controls.indexOf(shadow.activeElement);
    if(event.shiftKey&&index<=0){event.preventDefault();controls.at(-1)?.focus();}
    else if(!event.shiftKey&&index===controls.length-1){event.preventDefault();controls[0]?.focus();}

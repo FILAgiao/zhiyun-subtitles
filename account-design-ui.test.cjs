@@ -25,25 +25,39 @@ const assert=require('node:assert/strict'),{chromium}=require('playwright');
   await ui.locator('#gateway-email').fill('trial@example.test');await ui.locator('#gateway-password').fill('fixture-password');await ui.locator('#gateway-password-toggle').click();assert.equal(await ui.locator('#gateway-password').getAttribute('type'),'text');await ui.locator('#gateway-password-toggle').click();assert.equal(await ui.locator('#gateway-password').getAttribute('type'),'password');
   await ui.locator('#gateway-login').click();await page.waitForFunction(()=>document.getElementById('zy-subtitle-host').shadowRoot.getElementById('gateway-status').dataset.error==='true');assert.equal(await ui.locator('#gateway-login-form').isVisible(),true);
   await ui.locator('#gateway-password').fill('');await ui.locator('#gateway-email').fill('');
+  await ui.locator('#gateway-status').evaluate(n=>{n.textContent='';n.dataset.error='false';});
   for(const theme of ['warm','blue','glass']){
    await page.evaluate(theme=>ZYAppearance.select(theme),theme);
    const actual=await ui.locator('#gateway-login').evaluate(node=>({color:getComputedStyle(node).backgroundColor,image:getComputedStyle(node).backgroundImage,accent:getComputedStyle(node).getPropertyValue('--zy-accent').trim()}));assert.ok(actual.color!=='rgba(0, 0, 0, 0)'||actual.image!=='none',JSON.stringify({theme,...actual}));
    for(const width of [1280,390,320]){
     await page.setViewportSize({width,height:900});
     assert.equal(await ui.locator('#settings-content').evaluate(n=>n.scrollWidth>n.clientWidth),false,theme+' '+width);
-    const input=await ui.locator('#gateway-email').boundingBox(),password=await ui.locator('#gateway-password').boundingBox(),button=await ui.locator('#gateway-login').boundingBox();assert.ok(Math.abs(input.width-password.width)<1&&Math.abs(input.width-button.width)<1);
-    if(theme==='warm'){await ui.locator('#gateway-status').evaluate(n=>{n.textContent='';n.dataset.error='false';});await ui.locator('#settings-card').screenshot({path:width===1280?'account-login-modern-preview.png':width===390?'account-login-narrow-preview.png':'.test-media/account-login-320.png'});}
+    const panel=await ui.locator('#settings-connection').boundingBox(),account=await ui.locator('#gateway-account').boundingBox();
+    const dialog=await ui.locator('#settings-card').boundingBox();
+    const input=await ui.locator('#gateway-email').boundingBox(),password=await ui.locator('#gateway-password').boundingBox(),button=await ui.locator('#gateway-login').boundingBox();
+    assert.ok(dialog.width<=660&&dialog.height<=(width<=600?440:480),'the login dialog fits the compact layout');
+    assert.ok(account.width<=328&&account.height<330,JSON.stringify({theme,width,account}));
+    assert.ok(Math.abs(panel.x+panel.width/2-account.x-account.width/2)<1,'login is centered horizontally');
+    assert.ok(Math.abs(panel.y+panel.height/2-account.y-account.height/2)<1,'login is centered vertically');
+    for(const field of [input,password,button]){
+     assert.ok(Math.abs(field.x-account.x)<1&&Math.abs(field.width-account.width)<1,'fields match the submit button');
+    }
+    if(theme==='warm')await ui.locator('#settings-card').screenshot({path:'.test-media/account-login-'+width+'.png'});
    }
   }
+  await page.setViewportSize({width:320,height:305});
+  const admin=ui.getByRole('link',{name:'管理员登录'});
+  await admin.scrollIntoViewIfNeeded();
+  assert.ok((await admin.boundingBox()).y>0&&(await admin.boundingBox()).y<305,'account links remain reachable in short windows');
   await page.setViewportSize({width:1280,height:900});await page.evaluate(()=>ZYAppearance.select('warm'));await ui.locator('#gateway-email').fill('trial@example.test');await ui.locator('#gateway-password').fill('fixture-password');await page.evaluate(()=>failLogin=false);await ui.locator('#gateway-login').click();
   await page.waitForFunction(()=>document.getElementById('zy-subtitle-host').shadowRoot.getElementById('gateway-membership-value').textContent.includes('免费体验'));
   assert.equal(await ui.locator('#gateway-login-form').isVisible(),false);assert.equal(await ui.locator('#gateway-quota-section').isVisible(),true);
   assert.match(await ui.locator('#gateway-membership-value').textContent(),/剩 6 天/);assert.match(await ui.locator('#gateway-membership-deadline').textContent(),/北京时间/);assert.equal(await ui.locator('.quota-ring[aria-label="AI 问答与翻译：剩余 84 次"]').count(),1);
-  await ui.locator('#settings-card').screenshot({path:'account-trial-modern-preview.png'});await ui.locator('#settings-close').click();await ui.locator('#web-ask').click();
+  await ui.locator('#settings-card').screenshot({path:'.test-media/account-trial-modern-preview.png'});await ui.locator('#settings-close').click();await ui.locator('#web-ask').click();
   assert.match(await ui.locator('#ai-account-status').textContent(),/免费体验.*剩 6 天.*84 次/);
   await ui.locator('#ai-question').fill('这段课程内容应该怎样理解？');await ui.locator('#ai-send').click();
   await page.waitForFunction(()=>document.getElementById('zy-subtitle-host').shadowRoot.getElementById('ai-account-status').textContent.includes('83 次'));
-  await ui.locator('#ai-learning').screenshot({path:'account-trial-ai-preview.png'});
+  await ui.locator('#ai-learning').screenshot({path:'.test-media/account-trial-ai-preview.png'});
   await ui.locator('#ai-account-status').click();await ui.locator('#settings-dialog').waitFor({state:'visible'});
   // An unlimited-duration grant must never get a fabricated countdown.
   await page.evaluate(()=>fixtureProfile.membership.expires=null);await ui.locator('#gateway-usage').click();await page.waitForFunction(()=>document.getElementById('zy-subtitle-host').shadowRoot.getElementById('gateway-membership-deadline').textContent==='未设置到期时间');assert.equal(await ui.locator('#gateway-membership-value').textContent(),'免费体验');

@@ -10,42 +10,57 @@ const source = fs.readFileSync('warm-theme.js', 'utf8') + '\n' + fs.readFileSync
   const browser = await chromium.launch({headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe'});
   const errors = [];
   fs.mkdirSync('.test-media', {recursive: true});
-  async function mount({session = null, saved = {}, delayedPrompts = false} = {}) {
+  async function mount({session = null, saved = {}, delayedPrompts = false, ocr = null, captureScale = 1} = {}) {
     const page = await browser.newPage({viewport: {width: 1200, height: 900}});
     page.setDefaultTimeout(8000);
     page.on('pageerror', error => errors.push(error.message));
     await page.route('https://screenshot-actions.test/**', route => route.fulfill({contentType: 'text/html; charset=utf-8', body: '<!doctype html><title>截图交互验收</title><style>body{margin:0;background:#fff}#host{position:fixed;inset:0;pointer-events:none}</style><div id="host"></div>'}));
     await page.goto('https://screenshot-actions.test/lesson');
     await page.addScriptTag({content: source});
-    await page.evaluate(({course, session, saved, delayedPrompts}) => {
+    await page.evaluate(({course, session, saved, delayedPrompts, ocr, captureScale}) => {
       window.saved = saved;
       window.course = course;
       const catalog = {prompts: [{id: 'default', label: '默认讲解', prompt: '解释图片内容。', scope: 'official'}]};
       const promptStore = delayedPrompts ? {account: () => 'local-owner', list: () => new Promise(resolve => {window.resolveCatalog = () => resolve(catalog);})} : null;
       window.calls = [];
+      window.ocrImages = [];
       window.captureCalls = 0;
       window.shares = 0;
       if (session) sessionStorage.setItem('zhiyun-ai-tab-v1:' + course, JSON.stringify(session));
       const shadow = document.querySelector('#host').attachShadow({mode: 'open'});
       shadow.innerHTML = '<style>[hidden]{display:none!important}</style>';
       const frame = document.createElement('canvas');
-      frame.width = 1200; frame.height = 900;
+      frame.width = 1200 * captureScale; frame.height = 900 * captureScale;
       const context = frame.getContext('2d');
+      context.scale(captureScale, captureScale);
       context.fillStyle = '#fff7df'; context.fillRect(0, 0, frame.width, frame.height);
       context.fillStyle = '#325b70'; context.font = '32px sans-serif'; context.fillText('Native screenshot fixture', 140, 180);
       window.ZYNativeCapture = {capture: async () => {captureCalls++; return frame.toDataURL('image/png');}};
       Object.defineProperty(navigator, 'mediaDevices', {value: {getDisplayMedia: async () => {shares++; throw Error('Screenshot actions must not start sharing');}}, configurable: true});
       window.assistant = ZhiyunLearning.mountLearningAssistant({
         shadow, promptStore, getApiKey: () => 'local-mock-session', getCourseId: () => window.course, getCourseTitle: () => '截图交互测试课程',
+        recognizeScreenshotText: ocr && (async (image, signal) => {
+          ocrImages.push(image);
+          if (ocr === 'error') throw Error('OCR unavailable');
+          if (ocr === 'pending') await new Promise((resolve, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), {once: true});
+          });
+          return {text: ocr};
+        }),
         getValue: (key, fallback) => Object.hasOwn(window.saved, key) ? window.saved[key] : fallback,
         setValue: (key, value) => window.saved[key] = value,
         request: options => {
           calls.push(JSON.parse(options.data));
+          if (window.failNextModel) {
+            window.failNextModel = false;
+            queueMicrotask(() => options.onload({status: 502, responseText: '{}'}));
+            return {abort() {}};
+          }
           queueMicrotask(() => options.onload({status: 200, responseText: JSON.stringify({output: [{type: 'message', content: [{type: 'output_text', text: '已直接收到截图并解释。'}]}]})}));
           return {abort() {}};
         }
       });
-    }, {course: COURSE, session, saved, delayedPrompts});
+    }, {course: COURSE, session, saved, delayedPrompts, ocr, captureScale});
     return {page, host: page.locator('#host')};
   }
   async function crop(page, host, start = {x: 120, y: 100}, end = {x: Math.min(600, page.viewportSize().width - 24), y: 360}) {
@@ -229,7 +244,10 @@ const source = fs.readFileSync('warm-theme.js', 'utf8') + '\n' + fs.readFileSync
     }
     // Both the default pen and the explicit circle tool are composited into requests.
     for (const translate of [false, true]) {
-      const {page, host} = await mount({session: {history: history('OLD_HISTORY'), conversationTitle: '旧问题', open: false}});
+      const {page, host} = await mount({
+        session: {history: history('OLD_HISTORY'), conversationTitle: '旧问题', open: false},
+        ocr: 'Should not scan an annotated selection'
+      });
       await crop(page, host);
       const tools = host.locator('#ai-crop-tools');
       assert.equal(await tools.isHidden(), true);
@@ -252,9 +270,12 @@ const source = fs.readFileSync('warm-theme.js', 'utf8') + '\n' + fs.readFileSync
       await finished(page);
       const request = await page.evaluate(() => calls[0]);
       if (translate) {
-        assert.match(JSON.stringify(request.input), /OLD_HISTORY_QUESTION/);
-        assert.match(request.input.at(-1).content[0].text, /红色圈画标出的这句话翻译成中文/);
-        assert.match(request.input[0].content, /大学课程学习助手.*最小例子/s);
+        assert.deepEqual(request.input.map(item => item.role), ['system', 'user']);
+        assert.match(request.input.at(-1).content[0].text, /红色标注的所有文字翻译成中文/);
+        assert.match(request.input[0].content, /覆盖所有标记和被标记的多行内容/);
+        assert.doesNotMatch(request.input[0].content, /大学课程学习助手|最小例子/);
+        assert.equal(request.max_output_tokens, 4096);
+        assert.equal(await page.evaluate(() => ocrImages.length), 0);
       } else {
         assert.doesNotMatch(JSON.stringify(request.input), /OLD_HISTORY/);
       }
@@ -326,7 +347,63 @@ const source = fs.readFileSync('warm-theme.js', 'utf8') + '\n' + fs.readFileSync
       await host.locator('#ai-crop-translate').click();
       await finished(page);
       const question = await page.evaluate(() => calls[0].input.at(-1).content[0].text);
-      assert.match(question, /截图选区中的文字翻译成中文/);
+      assert.match(question, /截图选区中的文字完整翻译成中文/);
+      await page.close();
+    }
+    // A dense selection uses the original crop for both OCR and visual translation.
+    {
+      const ocrText = 'Randomized experiments\nFirst paragraph\nSecond paragraph\nThird paragraph\nFourth paragraph';
+      const {page, host} = await mount({
+        delayedPrompts: true, ocr: ocrText, captureScale: 2,
+        saved: {'ai-learning-settings-v1': {mode: 'gossip'}}
+      });
+      await crop(page, host, {x: 40, y: 65}, {x: 1100, y: 680});
+      await host.locator('#ai-crop-translate').click();
+      await finished(page);
+      const result = await page.evaluate(async () => {
+        const [system, user] = calls[0].input;
+        const image = new Image();
+        image.src = user.content.find(item => item.type === 'input_image').image_url;
+        await image.decode();
+        return {system: system.content, content: user.content.slice(0, 2),
+          sameCrop: ocrImages.length === 1 && ocrImages[0] === image.src,
+          isLossless: image.src.startsWith('data:image/png;'),
+          size: [image.naturalWidth, image.naturalHeight]};
+      });
+      assert.match(result.system, /所有可读文字.*每一个段落.*每一条列表项/);
+      assert.match(result.system, /保留公式/);
+      assert.doesNotMatch(result.system, /吃瓜|最小例子|本次讲解方式/);
+      assert.ok(result.content[1].text.endsWith(ocrText));
+      assert.ok(result.sameCrop && result.isLossless);
+      assert.deepEqual(result.size, [2120, 1230]);
+      await page.close();
+    }
+    // The model can translate without OCR, including on an ordinary compose retry.
+    {
+      const {page, host} = await mount({ocr: 'error'});
+      await page.evaluate(() => {window.failNextModel = true;});
+      await crop(page, host);
+      await host.locator('#ai-crop-translate').click();
+      await finished(page);
+      assert.equal(await host.locator('#ai-attachment').isVisible(), true);
+      await host.locator('#ai-send').click();
+      await page.waitForFunction(() => calls.length === 2);
+      const inputs = await page.evaluate(() => calls.map(call => call.input));
+      for (const input of inputs) {
+        assert.deepEqual(input.map(item => item.role), ['system', 'user']);
+        assert.deepEqual(input[1].content.map(item => item.type), ['input_text', 'input_image']);
+        assert.match(input[0].content, /翻译整张截图上的所有可读文字/);
+      }
+      assert.equal(inputs[0][1].content[1].image_url, inputs[1][1].content[1].image_url);
+      await page.close();
+    }
+    {
+      const {page, host} = await mount({ocr: 'pending'});
+      await crop(page, host);
+      await host.locator('#ai-crop-translate').click();
+      await page.waitForFunction(() => ocrImages.length === 1);
+      await host.locator('#ai-stop').click();
+      assert.equal(await page.evaluate(() => calls.length), 0, 'stopping OCR prevents the model request');
       await page.close();
     }
     // An awaited prompt catalog cannot resurrect a screenshot after reset, course change, or teardown.

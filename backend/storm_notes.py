@@ -23,6 +23,7 @@ CREATE INDEX IF NOT EXISTS storm_notes_expiry ON storm_notes(updated);
 NOTE_PATH = '/v1/storm/notes'
 STATUS_PATH = '/v1/storm/status'
 PAGES_PATH = '/v1/storm/pages'
+DELETE_PATH = '/v1/storm/delete'
 FEATURE = 'storm_reading'
 MAX_GROUP_PAGES = 5
 MAX_GROUP_CHARS = 10000
@@ -307,6 +308,18 @@ class StormNotesMixin:
             raise Fault(403, '此应用暂不支持课堂整理', 'storm_app')
         if path == PAGES_PATH:
             return self.storm_page_versions(user, app, body)
+        if path == DELETE_PATH:
+            note = body.get('id')
+            if not isinstance(note, str) or not re.fullmatch(r'[0-9a-f]{64}', note):
+                raise Fault(400, '整理任务编号无效', 'storm_id')
+            with self.db() as db:
+                db.execute('BEGIN IMMEDIATE')
+                row = db.execute('SELECT state FROM storm_notes WHERE user=? AND app=? AND id=?',
+                                 (user, app, note)).fetchone()
+                if row and row['state'] == 'running':
+                    raise Fault(409, '讲稿正在整理，请等生成完成后再删除。', 'storm_running')
+                db.execute('DELETE FROM storm_notes WHERE user=? AND app=? AND id=?', (user, app, note))
+            return 200, {}, {'id': note, 'state': 'missing'}
         now = int(time.time())
         if path == STATUS_PATH:
             multiple = 'ids' in body

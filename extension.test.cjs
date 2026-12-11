@@ -16,7 +16,7 @@ test('store package uses MV3 and persistent screenshot access with local code an
  assert.equal(m.version,require('./package.json').version);
  assert.deepEqual(m.permissions,['storage','contextMenus','activeTab']);
  assert.deepEqual(m.host_permissions,['<all_urls>']);
- assert.equal(m.action.default_title,'浙大上课爽 · 截图设置');
+ assert.equal(m.action.default_title,'浙大上课爽 · 快捷设置');
  assert.equal(m.action.default_popup,'popup.html');
  assert.equal(m.homepage_url,'https://47.77.182.216.sslip.io/gateway/');
  assert.ok(m.commands['zy-capture-page']);
@@ -60,7 +60,7 @@ test('speech streaming pins all five bridge actions and rejects provider sockets
 test('private screenshot save uses only the pinned clips POST endpoint',()=>{assert.equal(allowedRequest({url:'https://47.77.182.216.sslip.io/gateway/v1/study/clips',method:'POST',data:'{}'}).method,'POST');for(const url of ['https://elsewhere.test/gateway/v1/study/clips','https://47.77.182.216.sslip.io/gateway/v1/study/clips?user=other','https://47.77.182.216.sslip.io/gateway/v1/study/clip-image'])assert.throws(()=>allowedRequest({url,method:'POST',data:'{}'}));});
 
 
-test('toolbar popup opens settings and account while the screenshot command stays explicit',async()=>{
+test('toolbar shortcuts open settings, account and screenshot on the active page',async()=>{
  const vm=require('node:vm'),handlers={},opened=[],messages=[],elements=new Map();
  const event=name=>({addListener(fn){handlers[name]=fn;}});
  let active={id:42,url:'https://example.test/'};
@@ -80,11 +80,12 @@ test('toolbar popup opens settings and account while the screenshot command stay
   chrome,document,window:{close(){closed++;}},ZYCapturePreferences:{create(){},mount(){}}
  });
  const click=async id=>{document.getElementById(id).onclick();await new Promise(resolve=>setImmediate(resolve));};
- await click('full-settings');await click('open-account');assert.equal(closed,2);
+ await click('full-settings');await click('open-account');await click('open-capture');assert.equal(closed,3);assert.equal(opened.length,0);
  active={id:44,url:'https://example.test/'};
  await click('full-settings');assert.match(document.getElementById('popup-status').textContent,/已授权/);
+ await click('open-capture');assert.match(document.getElementById('popup-status').textContent,/随意摘/);assert.equal(closed,3);
  await click('open-account');assert.equal(opened[0].url,'https://47.77.182.216.sslip.io/gateway/account?tab=register&login=1');
- assert.deepEqual(messages.map(({id,message,options})=>[id,message.type,options.frameId]),[[42,'zy-open-settings',0],[42,'zy-open',0],[44,'zy-open-settings',0],[44,'zy-open',0]]);
+ assert.deepEqual(messages.map(({id,message,options})=>[id,message.type,options.frameId]),[[42,'zy-open-settings',0],[42,'zy-open',0],[42,'zy-capture-page',0],[44,'zy-open-settings',0],[44,'zy-capture-page',0],[44,'zy-open',0]]);
  vm.runInNewContext(fs.readFileSync('extension/background.js','utf8'),{chrome,URL,AbortController});
  active={id:42,url:'https://example.test/'};
  messages.length=0;await handlers.command('unrelated');assert.equal(messages.length,0);

@@ -6,7 +6,7 @@ import unittest
 from backend import test_server as fixture
 from backend.analytics_api import day_of
 from backend.server import Gateway
-from backend.storm_notes import NOTE_FORMAT, NOTE_PATH, PAGES_PATH, STATUS_PATH, stable_hash
+from backend.storm_notes import DELETE_PATH, NOTE_FORMAT, NOTE_PATH, PAGES_PATH, STATUS_PATH, stable_hash
 
 
 class StormNotesTests(unittest.TestCase):
@@ -100,6 +100,35 @@ class StormNotesTests(unittest.TestCase):
         self.await_state(job['id'], 'complete')
         report = self.gateway.analytics_overview('zhiyun-subtitles', day_of(time.time()), day_of(time.time()))
         self.assertEqual((report['summary']['completed_storm_calls'], report['summary']['failed_storm_calls']), (1, 1))
+
+    def test_delete_is_owner_scoped_and_preserves_usage(self):
+        self.prepare()
+        with self.gateway.db() as db:
+            db.execute('UPDATE grants SET requests=4 WHERE user=1')
+        first = self.call(NOTE_PATH, self.input)[2]['id']
+        self.fails(409, lambda: self.call(DELETE_PATH, {'id':first}))
+        self.release.set()
+        self.await_state(first, 'complete')
+        other_input = self.input | {'page':'2:62.0'}
+        second = self.call(NOTE_PATH, other_input)[2]['id']
+        self.await_state(second, 'complete')
+        self.gateway.add_user('b@example.test','other-test-password','zhiyun-subtitles',1,0)
+        basic = {'X-App-Id':'zhiyun-subtitles'}
+        token = self.gateway.handle('POST','/v1/auth/login',basic,
+                                    {'email':'b@example.test','password':'other-test-password'},'local')[2]['token']
+        self.gateway.handle('POST',DELETE_PATH,basic | {'Authorization':'Bearer '+token}, {'id':first},'local')
+        self.assertEqual(self.call(STATUS_PATH, {'id':first})[2]['state'], 'complete')
+        self.fails(400, lambda: self.call(DELETE_PATH, {'id':'bad'}))
+        for _ in range(2):
+            self.assertEqual(self.call(DELETE_PATH, {'id':first})[2], {'id':first,'state':'missing'})
+        copy = Gateway(self.gateway.path, self.upstream)
+        page_key = stable_hash([self.input['lesson'],self.input['page'],self.input['cues']])
+        self.assertEqual(copy.handle('POST',PAGES_PATH,self.headers,{'pages':[page_key]},'local')[2], {'pages':{}})
+        self.assertEqual(self.call(NOTE_PATH, self.input | {'generate':False})[2]['state'], 'missing')
+        self.assertEqual(self.call(STATUS_PATH, {'id':second})[2]['state'], 'complete')
+        self.assertEqual(self.call('/v1/me', method='GET')[2]['usage']['storm_pages'], 2)
+        regenerated = self.call(NOTE_PATH, self.input)[2]['id']
+        self.await_state(regenerated, 'complete')
 
     def test_default_and_prompt_revisions_survive_edits_and_reuses(self):
         self.prepare()
