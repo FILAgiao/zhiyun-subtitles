@@ -1,6 +1,10 @@
 (() => {
   'use strict';
 
+  // The interactive app reads the replay route from the hash during startup.
+  const replay = ZYClassroomSites.legacyReplayDestination(location);
+  if (replay) history.replaceState(history.state, '', replay);
+
   const entry = { ready: null, finish() {} };
   globalThis.ZYStormEntry = entry;
   entry.ready = chrome.runtime.sendMessage({type: 'zy-storm-entry', action: 'consume'}).then(result => {

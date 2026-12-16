@@ -1,4 +1,6 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs');const {allowedRequest}=require('./extension/background.js');
+const {downloadVideo}=require('./zhiyun-subtitles.user.js');
+const {classroomPath,isStudentStream}=require('./classroom-sites.js');
 test('analytics is a bounded POST to the fixed backend without broadening admin access',()=>{
  const url='https://47.77.182.216.sslip.io/gateway/v1/analytics/events';
  const init=allowedRequest({url,method:'POST',data:JSON.stringify({events:[]}),headers:{Authorization:'Bearer test-only',Cookie:'not-forwarded'}});
@@ -9,6 +11,46 @@ test('network bridge pins backend, strips extra headers and blocks secrets to pr
 const init=allowedRequest({url:'https://47.77.182.216.sslip.io/gateway/v1/auth/login',method:'POST',data:'{}',headers:{Authorization:'Bearer user-session',Cookie:'secret-cookie','X-Client-Type':'forged'}});assert.equal(init.credentials,'omit');assert.equal(init.headers.Cookie,undefined);assert.equal(init.headers['X-Client-Type'],'chrome-extension');
 for(const url of ['https://ark.cn-beijing.volces.com/api/v3/responses','https://47.77.182.216.sslip.io/gateway/v1/admin/users','https://evil.test','http://video.cmc.zju.edu.cn/a','https://user:password@video.cmc.zju.edu.cn/a'])assert.throws(()=>allowedRequest({url}));
 const image=allowedRequest({url:'https://video.cmc.zju.edu.cn/a',headers:{Authorization:'Bearer session',Range:'bytes=0-1'}});assert.equal(image.headers.Authorization,undefined);assert.equal(image.headers.Range,'bytes=0-1');assert.equal(image.credentials,'include');assert.throws(()=>allowedRequest({url:'https://video.cmc.zju.edu.cn/a',method:'POST',data:'{}'}));
+});
+test('HZCU proxy permits fixed image and video reads only',()=>{
+ for(const url of ['https://play.hzcu.edu.cn/play/course/video.mp4?sign=fixture',
+   'https://source.hzcu.edu.cn/uploads/course/ppt.jpg','https://resourcese.hzcu.edu.cn/course/ppt.png',
+   'https://classroom.hzcu.edu.cn/course/ppt.webp','https://interactivemeta.hzcu.edu.cn/course/ppt.png']){
+  const options=allowedRequest({url,headers:{Range:'bytes=0-1',Authorization:'Bearer private'}});
+  assert.deepEqual(options.headers,{Range:'bytes=0-1'});
+  assert.equal(options.redirect,'error');
+  assert.throws(()=>allowedRequest({url,method:'POST',data:'{}'}));
+ }
+ for(const url of ['https://classroom.hzcu.edu.cn/cmsapi/v1/account','https://ca.hzcu.edu.cn/login',
+   'https://play.hzcu.edu.cn/private.mp4','https://play.hzcu.edu.cn:8443/play/video.mp4',
+   'https://play.hzcu.edu.cn.example.test/play/video.mp4','https://source.hzcu.edu.cn/account.jpg']){
+  assert.throws(()=>allowedRequest({url}));
+ }
+});
+test('HZCU MP4 cache passes range requests to the fixed playback host',async()=>{
+ const url='https://play.hzcu.edu.cn/play/course/video.mp4';
+ const blob=new Blob([new Uint8Array([0,0,0,8,102,116,121,112])],{type:'video/mp4'});
+ let sent;
+ const result=await downloadVideo(options=>{
+  sent=options;
+  queueMicrotask(()=>options.onload({status:206,response:blob,responseHeaders:'Content-Range: bytes 0-7/16\r\nETag: "fixture"'}));
+  return {abort(){}};
+ },url,{limit:8,range:{start:0,end:7}});
+ assert.equal(sent.url,url);
+ assert.deepEqual(sent.headers,{Range:'bytes=0-7'});
+ assert.equal(result.total,16);
+ assert.equal(result.blob,blob);
+});
+test('confirmed alternate player URLs are scoped to the school hosts and lesson paths',()=>{
+ assert.equal(classroomPath(new URL('https://onlineroom.cmc.zju.edu.cn/videoroom')),'/videoroom');
+ assert.equal(classroomPath(new URL('https://classroom.hzcu.edu.cn/livingroom_alb')),'/livingroom_alb');
+ assert.equal(classroomPath(new URL('https://classroom.hzcu.edu.cn/portalroom?course_id=9&sub_id=4')),'/portalroom');
+ for(const url of ['https://classroom.hzcu.edu.cn/portalroom?course_id=9','https://onlineroom.cmc.zju.edu.cn/coursevideo',
+   'https://onlineroom.cmc.zju.edu.cn/videoroom-preview','https://onlineroom.cmc.zju.edu.cn.example.test/videoroom']){
+  assert.equal(classroomPath(new URL(url)),'');
+ }
+ assert.equal(isStudentStream(new URL('https://interactivemeta.hzcu.edu.cn/#/studentsrssimple?tenant_code=21')),true);
+ assert.equal(isStudentStream(new URL('https://interactivemeta.hzcu.edu.cn/#/studentsrssimple2')),false);
 });
 test('store package uses MV3 and persistent screenshot access with local code and no private files',()=>{
  const m=JSON.parse(fs.readFileSync('dist/extension/manifest.json'));
@@ -24,7 +66,9 @@ test('store package uses MV3 and persistent screenshot access with local code an
  assert.equal(m.content_scripts[0].all_frames,false);
  assert.deepEqual(m.content_scripts.find(script=>script.js.includes('portal-bridge.js')).matches,['https://47.77.182.216.sslip.io/gateway/*'],'the official bridge must also run with query strings and hash links');
  assert.deepEqual(m.content_scripts.find(script=>script.js.includes('storm-entry.js')),{
-  matches:['https://classroom.zju.edu.cn/livingpage*','https://classroom.zju.edu.cn/livingroom*','https://interactivemeta.cmc.zju.edu.cn/*'],
+  matches:['classroom.zju.edu.cn','onlineroom.cmc.zju.edu.cn','classroom.hzcu.edu.cn'].flatMap(host=>
+    ['livingpage','livingroom','videoroom','portalroom'].map(prefix=>`https://${host}/${prefix}*`)
+  ).concat('https://interactivemeta.cmc.zju.edu.cn/*','https://interactivemeta.hzcu.edu.cn/*'),
   js:['storm-entry.js'],run_at:'document_start',all_frames:false,
  });
  assert.deepEqual(fs.readdirSync('dist/extension').sort(),['THIRD_PARTY_NOTICES.txt','background.js','content.js','icon128.png','icon16.png','icon32.png','icon48.png','manifest.json','portal-bridge.js','storm-entry.js','popup.html','popup.css','popup.js','capture-preferences.js'].sort());
@@ -36,6 +80,11 @@ test('native screenshot validates sender and active tab before and after capture
  const api={runtime:{id:'fixture-id'},windows:{get:async windowId=>{assert.equal(windowId,901);return {focused:true};}},tabs:{get:async()=>({id:42,windowId:901,active:!changed,url:'https://example.test/'}),captureVisibleTab:async(windowId,options)=>{assert.equal(windowId,901);assert.deepEqual(options,{format:'png'});captureCount++;return 'data:image/png;base64,fixture';}}};
  assert.equal(await captureSenderTab(api,sender),'data:image/png;base64,fixture');assert.equal(captureCount,1);
  for(const bad of [{...sender,id:'other'},{...sender,frameId:1},{...sender,url:'chrome://settings/'},{...sender,tab:{}},{...sender,tab:{id:42}}])await assert.rejects(captureSenderTab(api,bad));assert.equal(captureCount,1);
+ const tabBeforeSwitch=api.tabs.get;
+ api.tabs.get=async()=>({id:42,windowId:901,active:true,url:'https://example.test/next-lesson'});
+ await assert.rejects(captureSenderTab(api,sender),/页面已跳转/);
+ assert.equal(captureCount,1,'a queued screenshot must not capture a different lesson on the same site');
+ api.tabs.get=tabBeforeSwitch;
  const get=api.tabs.get;api.tabs.get=async()=>({id:42,windowId:901,active:true,url:'https://new-origin.test/'});await assert.rejects(captureSenderTab(api,sender),/跳转/);assert.equal(captureCount,1,'persistent access cannot send a newly navigated origin back to the old page');api.tabs.get=get;
  changed=true;await assert.rejects(captureSenderTab(api,sender),/标签页/);assert.equal(captureCount,1);
  changed=false;api.tabs.captureVisibleTab=async()=>{changed=true;captureCount++;return 'data:image/png;base64,fixture';};await assert.rejects(captureSenderTab(api,sender),/切换/);
@@ -86,7 +135,7 @@ test('toolbar shortcuts open settings, account and screenshot on the active page
  await click('open-capture');assert.match(document.getElementById('popup-status').textContent,/随意摘/);assert.equal(closed,3);
  await click('open-account');assert.equal(opened[0].url,'https://47.77.182.216.sslip.io/gateway/account?tab=register&login=1');
  assert.deepEqual(messages.map(({id,message,options})=>[id,message.type,options.frameId]),[[42,'zy-open-settings',0],[42,'zy-open',0],[42,'zy-capture-page',0],[44,'zy-open-settings',0],[44,'zy-capture-page',0],[44,'zy-open',0]]);
- vm.runInNewContext(fs.readFileSync('extension/background.js','utf8'),{chrome,URL,AbortController});
+ vm.runInNewContext(fs.readFileSync('dist/extension/background.js','utf8'),{chrome,URL,AbortController});
  active={id:42,url:'https://example.test/'};
  messages.length=0;await handlers.command('unrelated');assert.equal(messages.length,0);
  await handlers.command('zy-capture-page');assert.deepEqual(messages.map(({id,message})=>[id,message.type]),[[42,'zy-capture-page']]);

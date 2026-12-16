@@ -245,7 +245,7 @@ const noteCacheLimit=40;
 
 function mountTimetable(){
   const extension=runtime();
-  if(!extension || location.hostname!=='classroom.zju.edu.cn' || !/^\/(?:coursepage\/?)?$/.test(location.pathname))return;
+  if(!extension || !globalThis.ZYClassroomSites.isTimetable(location))return;
   const selector='.personal_course_table .class_opt, .my-course-day-wrapper .day-type-list > div';
   const buttons=new WeakMap();
   const section=document.createElement('style');
@@ -253,7 +253,7 @@ function mountTimetable(){
   document.head.append(section);
   let timer, navigation=Promise.resolve(), normalClick=0, sourcePath='', releaseTimer;
   function update(){
-    if(sourcePath && sourcePath!==location.pathname && /^\/living(?:room|page)\/?$/.test(location.pathname)){
+    if(sourcePath && sourcePath!==location.pathname && globalThis.ZYClassroomSites.classroomPath(location)){
       location.reload();
       return;
     }
@@ -612,8 +612,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, readSlideImage, lo
     #storm-reader .storm-line .storm-translation{margin-top:4px;color:#405674;font-size:13px}
     #storm-reader .storm-reference{display:flex;gap:6px;flex-wrap:wrap;color:#506783;margin-top:7px}
     #storm-reader .storm-summary{color:#193664;padding:8px 0 14px;margin-bottom:2px}
-    #storm-reader .storm-summary-line{display:grid;gap:5px;padding:8px 12px;border-inline-start:3px solid #5378b2;background:#eff4ff;border-radius:0 7px 7px 0}
-    #storm-reader .storm-summary h3{flex:none;font-size:12px;font-weight:600;color:#405674}
+    #storm-reader .storm-summary-line{padding:8px 12px;border-inline-start:3px solid #5378b2;background:#eff4ff;border-radius:0 7px 7px 0}
     #storm-reader .storm-summary .storm-topic{font-size:clamp(20px,4.2cqi,27px);font-weight:750;line-height:1.4}
     #storm-reader .storm-summary details{margin-top:7px;font-size:13px;color:#405674}
     #storm-reader .storm-summary details p{margin-top:4px}
@@ -1546,7 +1545,10 @@ function mount({shadow, entry, read, gateway, sync, getTerms, readSlideImage, lo
   }
   function renderTopic(summary){
     const box=el('section','','storm-summary'), heading=el('div','','storm-summary-line');
-    const topic=summary.trim().replace(/\s+/g,' ');
+    const topic=summary.trim().replace(/\s+/g,' ')
+      .replace(/^本页(?:主题|讲什么)(?:\s*[：:，,。？?]\s*|\s+|$)/u,'')
+      .replace(/^(?:(?:本页|这一页|老师(?:在本页)?)\s*(?:主要)?\s*(?:讲解|讲述|讲|介绍|说明|讨论|解释|阐述)(?:了|的是)?|说明了)[\s：:，,。]*/u,'');
+    if(!topic)return doc.createDocumentFragment();
     const limit=24, characters=Array.from(topic);
     let preview=topic;
     if(characters.length>limit){
@@ -1554,7 +1556,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, readSlideImage, lo
       const clause=prefix.match(/^(.{6,}?)[，。！？；]/u)?.[1];
       preview=clause||characters.slice(0,limit).join('').trimEnd()+'…';
     }
-    heading.append(el('h3','本页主题'),el('p',preview,'storm-topic'));
+    heading.append(el('h3',preview,'storm-topic'));
     box.append(heading);
     if(preview!==topic){
       const more=el('details');

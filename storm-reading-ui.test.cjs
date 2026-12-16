@@ -5,17 +5,21 @@ const path = require('node:path');
 const {chromium} = require('playwright');
 const {groupPages,syncTargets} = require('./storm-reading.js');
 
-const school='https://classroom.zju.edu.cn';
-const replay=school+'/livingpage?course_id=course&sub_id=original&tenant_code=school';
+const hzcu=process.argv.includes('--hzcu');
+const school=hzcu?'https://classroom.hzcu.edu.cn':'https://classroom.zju.edu.cn';
+const replayPath=hzcu?'/livingroomnew':'/livingpage';
+const videoId=hzcu?'cmc_player_video':'mainVideo';
+const replay=school+replayPath+'?course_id=course&sub_id=original&tenant_code='+(hzcu?'21':'school');
 const app='https://fixture-gateway.test';
 const executablePath=process.env.PLAYWRIGHT_EXECUTABLE_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const video=fs.readFileSync('.test-media/lecture.mp4');
 const picture=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+xubkAAAAASUVORK5CYII=','base64');
 const redPicture=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC','base64');
-const legacySummary='学习率与更新步长，老师进一步解释不同取值对模型训练和参数更新的影响。';
+const legacySummary='本页讲什么：本页说明了学习率与更新步长，老师进一步解释不同取值对模型训练和参数更新的影响。';
 const movie=`<!doctype html><html><head><title>课表回放测试</title></head><body>
 <header style="display:flex;align-items:center;height:44px;background:#303030;color:white"><span>课堂回放</span><button>收藏</button><button>点赞</button></header>
-<video id="mainVideo" src="/fixture-media.mp4" style="width:900px;height:500px" muted preload="auto" playsinline></video>
+${hzcu?'<span class="header-status-video">回放</span>':''}
+<video id="${videoId}" src="/fixture-media.mp4" style="width:900px;height:500px" muted preload="auto" playsinline></video>
 <section id="pane-ppt">
   <div class="tab-ppt"><img src="/fixture-ppt.png"><time class="time">00:00:01</time></div>
   <div class="tab-ppt"><img src="/fixture-ppt-other.png"><time class="time">00:00:08</time></div>
@@ -56,7 +60,7 @@ async function serve(context, beforeReplay) {
       return route.fulfill({status:200,body:redPicture,contentType:'image/png'});
     if(url.pathname==='/fixture-ppt.png')
       return route.fulfill({status:200,body:picture,contentType:'image/png'});
-    if(url.pathname==='/livingpage'){
+    if(url.pathname===replayPath){
       await beforeReplay?.(url);
       return route.fulfill({status:200,body:url.searchParams.has('fixture_second') ? movie.replace(/<video .*?<\/video>/, '<template id="delayed-video">$&</template>') :
         url.searchParams.has('fixture_long') ? longMovie : movie,contentType:'text/html; charset=utf-8'});
@@ -586,9 +590,10 @@ async function reading() {
     const secondSlide='https://interactivemeta.cmc.zju.edu.cn/fixture-ppt-other.png';
     await context.route(secondSlide,route=>route.fulfill({body:redPicture,contentType:'image/png'}));
     await page.goto(replay);
+    await page.addScriptTag({path:'classroom-sites.js'});
     await page.addScriptTag({path:'ppt-ocr.js'});
-    await page.evaluate(async ({app,legacySummary,secondSlide,redBytes})=>{
-      const course=JSON.stringify(['course','original','school']);
+    const fixtureCourse=JSON.stringify(hzcu?['course','original','21','hzcu']:['course','original','school']);
+    await page.evaluate(async ({app,legacySummary,secondSlide,redBytes,course})=>{
       document.querySelectorAll('#pane-ppt img')[1].src=secondSlide;
       const ref=ZYPptOCR.reference({url:secondSlide},course);
       const owner=JSON.stringify([app,'id:42']);
@@ -697,7 +702,7 @@ async function reading() {
         });
         return {abort(){}};
       };
-    },{app,legacySummary,secondSlide,redBytes:[...redPicture]});
+    },{app,legacySummary,secondSlide,redBytes:[...redPicture],course:fixtureCourse});
     await page.addScriptTag({content:fs.readFileSync('zhiyun-subtitles.user.js','utf8')
       .replace(/const DEFAULT_ORIGIN=[^;]+;/,'const DEFAULT_ORIGIN="";')});
     const ui=page.locator('#zy-subtitle-host');
@@ -869,8 +874,8 @@ async function reading() {
     catch(error){console.error(errors,await reader.locator('[data-storm=status]').textContent());throw error;}
     const topic=reader.locator('.storm-topic');
     const topicHeader=topic.locator('..');
-    await topicHeader.getByRole('heading',{name:'本页主题'}).waitFor();
-    await reader.getByText('学习率与更新步长',{exact:true}).waitFor();
+    await topicHeader.getByRole('heading',{name:'学习率与更新步长',exact:true}).waitFor();
+    assert.equal(await topicHeader.getByText('本页主题',{exact:true}).count(),0);
     assert.equal(await topicHeader.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(239, 244, 255)');
     const fullSummary=reader.getByText(legacySummary,{exact:true});
     assert.equal(await fullSummary.isHidden(),true);
@@ -1230,7 +1235,7 @@ async function reading() {
     await reader.getByRole('button',{name:'返回普通回放'}).click();
     assert.equal(await reader.isHidden(),true);
     assert.equal(await assistant.isHidden(),true);
-    assert.equal(await page.locator('#mainVideo').evaluate(el=>el.style.position),'');
+    assert.equal(await page.locator('#'+videoId).evaluate(el=>el.style.position),'');
     assert.deepEqual(errors,[]);
   }finally{await browser.close();}
 }
@@ -1350,7 +1355,7 @@ async function automaticSync(){
       await reader.getByText(row,{exact:true}).waitFor();
     assert.deepEqual(await page.evaluate(()=>syncSaved().map(row=>row.offset)),[2,5,4]);
     assert.deepEqual(await page.evaluate(()=>syncSubmissions),Array(4).fill('wav'));
-    assert.equal(await page.locator('#mainVideo').evaluate(video=>video.currentTime),0);
+    assert.equal(await page.locator('#'+videoId).evaluate(video=>video.currentTime),0);
     await reader.getByRole('button',{name:'返回普通回放'}).click();
     await openReading(page);
     await reader.getByText('已校准 3/4',{exact:true}).waitFor();
@@ -1430,6 +1435,7 @@ async function timetable(){
     await opened.locator('#storm-reader .storm-head').getByRole('button',{name:'批量 AI 整理',exact:true}).waitFor();
     await opened.locator('#storm-reader').getByRole('button',{name:'原字幕',exact:true}).click();
     await opened.locator('#storm-reader').getByText('第一张课件的原字幕。',{exact:true}).waitFor();
+    if(hzcu)await second.bringToFront();
     await second.evaluate(()=>{
       const template=document.querySelector('#delayed-video');
       template.replaceWith(template.content);

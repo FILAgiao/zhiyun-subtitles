@@ -63,13 +63,17 @@ def _classroom_link(raw, position=None):
         return ''
     try:
         url = urlsplit(raw)
-        if url.scheme != 'https' or url.netloc not in ('classroom.zju.edu.cn', 'interactivemeta.cmc.zju.edu.cn'):
+        if url.scheme != 'https':
             return ''
-        if (url.path.rstrip('/') in (('/livingpage', '/livingroom') if position is not None else ('/livingroom',))
-                and not url.fragment and url.netloc == 'classroom.zju.edu.cn'):
+        direct_hosts = ('classroom.zju.edu.cn', 'onlineroom.cmc.zju.edu.cn', 'classroom.hzcu.edu.cn')
+        direct_paths = ('/livingpage', '/livingroom', '/videoroom', '/livingroom_alb', '/portalroom')
+        if url.netloc == 'classroom.hzcu.edu.cn':
+            direct_paths += ('/livingroomnew',)
+        interactive_paths = ('/replay',) if position is not None else ('/studentsrs', '/studentsrssimple', '/live')
+        if url.netloc in direct_hosts and url.path.rstrip('/') in direct_paths and not url.fragment:
             query, fragment = url.query, ''
-        elif (url.path in ('', '/') and url.fragment.partition('?')[0] in (('/replay',) if position is not None else ('/studentsrs', '/live'))
-              and url.netloc == 'interactivemeta.cmc.zju.edu.cn'):
+        elif (url.path in ('', '/') and url.fragment.partition('?')[0] in interactive_paths
+              and url.netloc in ('interactivemeta.cmc.zju.edu.cn', 'interactivemeta.hzcu.edu.cn')):
             fragment, _, query = url.fragment.partition('?')
         else:
             return ''

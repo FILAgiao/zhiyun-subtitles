@@ -10,6 +10,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await page.goto('https://interactivemeta.cmc.zju.edu.cn/');
   const png=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=2400;c.height=1350;const x=c.getContext('2d');x.fillStyle='#f4f0dc';x.fillRect(0,0,c.width,c.height);x.fillStyle='#db442f';x.fillRect(0,0,800,1350);x.fillStyle='#234d77';x.font='100px sans-serif';x.fillText('PPT CONTENT',1000,500);return c.toDataURL('image/png').split(',')[1];});
   await page.route('https://vod.cmc.zju.edu.cn/ppt/**',r=>r.fulfill({contentType:'image/png',body:Buffer.from(png,'base64')}));
+  await page.addScriptTag({path:'classroom-sites.js'});
   await page.addScriptTag({content:fs.readFileSync('ai-learning.js','utf8')});
   await page.evaluate(async png=>{
    const shadow=document.querySelector('#host').attachShadow({mode:'open'});
@@ -93,6 +94,14 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await page.waitForFunction(()=>aiCalls.length===6);
   assert.equal(await page.evaluate(()=>aiCalls[5].input.at(-1).content.some(c=>c.type==='input_image')),false);
   assert.equal(await page.evaluate(()=>aiCalls[5].input.some(item=>item.content==='问刚才这一页的定义')),true);
+  await page.evaluate(async png=>{
+   assistant.resetCourse();
+   slideBlob=new Blob([Uint8Array.from(atob(png),c=>c.charCodeAt(0))],{type:'image/png'});
+   slide={url:'https://source.hzcu.edu.cn/uploads/course/slide.png',index:0};
+   await assistant.explainSlide();
+  },png);
+  assert.deepEqual(await page.evaluate(()=>imageReads.at(-1)),{url:'https://source.hzcu.edu.cn/uploads/course/slide.png',type:'blob'});
+  assert.equal(await page.evaluate(()=>aiCalls[6].input.at(-1).content.some(c=>c.type==='input_image')),true);
   await page.evaluate(()=>{URL.revokeObjectURL(localObjectURL);assistant.destroy();});
   assert.deepEqual(errors,[]);
   console.log('PASS: Chrome cross-origin PPT loading, cancellation, size limit, explicit attachment across page turns, and text-only follow-up.');

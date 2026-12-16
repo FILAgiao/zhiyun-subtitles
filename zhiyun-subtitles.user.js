@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         浙大上课爽
 // @namespace    zhiyunzimu.local
-// @version      0.20.203
+// @version      0.20.210
 // @description  网课不硬扛，浙大上课爽！智云课堂同步字幕、PPT 讲解与本机缓存。
 // @match        https://*/*
 // @match        http://*/*
@@ -17,6 +17,12 @@
 // @connect      vod.cmc.zju.edu.cn
 // @connect      interactivemeta.cmc.zju.edu.cn
 // @connect      cmc.zju.edu.cn
+// @connect      classroom.hzcu.edu.cn
+// @connect      interactivemeta.hzcu.edu.cn
+// @connect      play.hzcu.edu.cn
+// @connect      source.hzcu.edu.cn
+// @connect      upload.hzcu.edu.cn
+// @connect      resourcese.hzcu.edu.cn
 // @homepageURL  https://github.com/FILAgiao/zhiyun-subtitles
 // @supportURL   https://github.com/FILAgiao/zhiyun-subtitles/issues
 // @updateURL    https://raw.githubusercontent.com/FILAgiao/zhiyun-subtitles/main/zhiyun-subtitles.meta.js
@@ -173,6 +179,51 @@ function mountSettings(target){if(!target||target.querySelector('.zy-theme-optio
 root.ZYAppearance=Object.freeze({configure,attach,select,mountSettings,get:()=>current});
 })(globalThis);
 
+'use strict';
+(function(root){
+const zjuClassrooms=['classroom.zju.edu.cn','onlineroom.cmc.zju.edu.cn'], hzcuClassroom='classroom.hzcu.edu.cn';
+const zjuInteractive='interactivemeta.cmc.zju.edu.cn', hzcuInteractive='interactivemeta.hzcu.edu.cn';
+const classroomHosts=[...zjuClassrooms,hzcuClassroom];
+const playerPaths=['/livingpage','/livingroom','/videoroom','/livingroom_alb'];
+const isHzcu=page=>page.hostname===hzcuClassroom||page.hostname===hzcuInteractive;
+const isClassroomHost=page=>classroomHosts.includes(page.hostname);
+const isInteractive=page=>page.hostname===zjuInteractive||page.hostname===hzcuInteractive;
+const isStudentStream=page=>isInteractive(page)&&/^#\/studentsrs(?:simple)?(?:[/?]|$)/i.test(page.hash);
+const isInteractiveLesson=page=>isStudentStream(page)||isInteractive(page)&&/^#\/(?:live|replay)(?:[/?]|$)/i.test(page.hash);
+function legacyReplayDestination(page){
+ if(!isInteractive(page)||!/^\/replay\/?$/.test(page.pathname)||(page.hash&&page.hash!=='#/'))return '';
+ const query=new URLSearchParams(page.search);
+ if(!['course_id','sub_id'].every(key=>/^\d{1,24}$/.test(query.get(key)||'')))return '';
+ return '/#/replay'+page.search;
+}
+function classroomPath(page){
+ if(!isClassroomHost(page))return '';
+ const path=page.pathname.replace(/\/$/,'');
+ if(playerPaths.includes(path)||(path==='/livingroomnew'&&isHzcu(page)))return path;
+ // A portal entry can be opened with only a course ID, before a lesson is selected.
+ if(path==='/portalroom'){
+  const query=new URLSearchParams(page.search);
+  if(query.get('course_id')&&query.get('sub_id'))return path;
+ }
+ return '';
+}
+const isTimetable=page=>isClassroomHost(page)&&/^\/(?:coursepage\/?)?$/.test(page.pathname);
+const isZjuMedia=url=>url.hostname==='cmc.zju.edu.cn'||url.hostname.endsWith('.cmc.zju.edu.cn');
+const isHzcuImage=url=>!url.port&&/\.(?:jpe?g|png|webp|gif|bmp)$/i.test(url.pathname)&&(
+ isHzcu(url)||url.hostname==='upload.hzcu.edu.cn'||url.hostname==='resourcese.hzcu.edu.cn'||
+ url.hostname==='source.hzcu.edu.cn'&&url.pathname.startsWith('/uploads/'));
+const isHzcuVideo=url=>!url.port&&url.hostname==='play.hzcu.edu.cn'&&/^\/play\/.*\.(?:mp4|webm)$/i.test(url.pathname);
+const isImage=url=>isZjuMedia(url)||isHzcuImage(url);
+const isVideo=url=>isZjuMedia(url)||isHzcuVideo(url);
+const isMedia=url=>isImage(url)||isHzcuVideo(url);
+// /livingroom* also matches the verified campus-specific room variants.
+const stormMatches=classroomHosts.flatMap(host=>['/livingpage*','/livingroom*','/videoroom*','/portalroom*'].map(path=>'https://'+host+path));
+stormMatches.push('https://'+zjuInteractive+'/*','https://'+hzcuInteractive+'/*');
+const sites={isHzcu,isClassroomHost,isInteractive,isStudentStream,isInteractiveLesson,legacyReplayDestination,classroomPath,isTimetable,isImage,isVideo,isMedia,stormMatches};
+root.ZYClassroomSites=sites;
+if(typeof module!=='undefined'&&module.exports)module.exports=sites;
+})(globalThis);
+
 (function(root){
 'use strict';
 const launcherKey='capture-launcher-visible',scopeKey='middle-capture-scope';
@@ -233,8 +284,7 @@ function allowsMiddle(preferences,page){
  const {scope}=preferences.read();
  if(scope==='all')return true;
  if(scope!=='classroom')return false;
- return page.hostname==='classroom.zju.edu.cn'&&/^\/(?:livingpage|livingroom)\/?$/.test(page.pathname)||
-  page.hostname==='interactivemeta.cmc.zju.edu.cn'&&/^#\/(?:live|replay|studentsrs)(?:[/?]|$)/i.test(page.hash);
+ return !!root.ZYClassroomSites.classroomPath(page)||root.ZYClassroomSites.isInteractiveLesson(page);
 }
 root.ZYCapturePreferences={create,mount,allowsMiddle};
 })(globalThis);
@@ -484,7 +534,7 @@ function mount({shadow,mascot,getValue=(_key,fallback)=>fallback,setValue=()=>{}
  .mascot{background:#fff;border:1px solid #fff1b0;border-radius:14px;overflow:hidden;width:46px;height:46px}.mascot img{width:44px;height:44px;object-fit:contain}
  .subtitle{color:#5b7190;font-size:10px;white-space:nowrap}h3{color:#174d8c;font-size:18px;letter-spacing:.3px}.primary{background:#215da1;border-color:#215da1}.primary:hover{background:#174d8c}.section{border-color:#e0e9f4}p{color:#65778b;line-height:1.6}
  #settings-open,#collapse{padding:4px 5px;border:0;background:transparent;font-size:17px;min-width:26px}#settings-open{margin-left:auto}#collapse{margin-left:0}input[type=checkbox],progress{accent-color:#2969ad}
- #video-edit-box,#caption-edit-box{z-index:35}#compact{top:64px;min-width:110px;min-height:40px;padding:10px 16px;color:#215da1;background:#fff;border:1px solid #dce5ef;font:600 14px/20px "Segoe UI","Microsoft YaHei",sans-serif;white-space:nowrap;letter-spacing:normal}
+ #caption-edit-box{z-index:35}#compact{top:64px;min-width:110px;min-height:40px;padding:10px 16px;color:#215da1;background:#fff;border:1px solid #dce5ef;font:600 14px/20px "Segoe UI","Microsoft YaHei",sans-serif;white-space:nowrap;letter-spacing:normal}
  #panel-body{padding:2px 16px 7px}#study-caption{padding:9px 0 11px;border:0;display:grid;grid-template-columns:1fr auto;gap:0 10px;align-items:center}#study-caption>label{margin:0;justify-content:flex-start;gap:12px}#study-caption select{max-width:none;flex:1;background:#fff;border-color:#dce6f1;font-size:12px;padding:7px}#study-caption .study-switch{width:28px;justify-content:center}#enabled{width:17px;height:17px;margin:0}#translation-status{grid-column:1 / -1;font-size:10px;margin:5px 0 0;color:#667b92;line-height:1.45;max-height:29px;overflow:auto}#translation-status:empty{display:none}
  #study-actions{display:grid;grid-template-columns:1fr 92px;gap:8px}#study-actions button{padding:11px 9px;font-size:13px;font-weight:600;border-radius:12px}#ai-open{background:#215da1;color:#fff;border-color:#215da1;box-shadow:0 5px 13px #215da11c}#ai-open:hover{background:#164d8c}#ai-capture{background:#fff7db;border-color:#eee3bd;color:#6a5a2f}#study-tools{display:grid;grid-template-columns:1fr 1fr 1fr;gap:5px;margin:8px 0 5px}#study-tools button{background:transparent;border:0;padding:7px 2px;font-size:11px;white-space:nowrap;color:#4f6b89}#study-tools button:hover{background:#eef4fc}#study-cache{padding:8px 0 5px;border-top:1px solid #e3eaf1;border-bottom:0}#study-cache>summary{font-size:12px;color:#4f6b89;font-weight:500;padding:3px 0}#study-cache[open]>summary{margin-bottom:9px;color:#214f81}#cache-download{width:100%;background:#e9f2ff;border-color:#d2e3f8;font-weight:600}#study-cache p{font-size:11px}#settings-shortcut{margin-top:10px;width:100%;font-size:11px;background:transparent;border-style:dashed}#study-sync{border-top:1px solid #e3eaf1;padding:8px 0;font-size:12px}#study-sync summary{cursor:pointer;color:#214f81}#study-sync .section{border:0}#study-sync progress{width:100%}#study-sync input{width:80px}#study-sync p{font-size:11px}#study-tip{margin:0}#study-feedback{font-size:11px;line-height:1.5;color:#805f16;background:#fff5d6;padding:8px;border-radius:8px;margin:5px 0}
  #transcript{z-index:25;pointer-events:auto;position:fixed;right:16px;top:70px;bottom:86px;width:min(330px,35vw);display:flex;flex-direction:column;background:#f7fafff5;border:1px solid #d5e4f5;border-radius:18px;box-shadow:0 10px 36px #07214430;overflow:hidden;font-size:13px}
@@ -602,14 +652,16 @@ root.ZYStudyUI={mount,mountSettingsShell};
 /* School classroom DOM adapters shared by replay and live lessons. */
 (function(root){
 'use strict';
-function isClassroom(page){return page.hostname==='interactivemeta.cmc.zju.edu.cn'||(page.hostname==='classroom.zju.edu.cn'&&/^\/(?:livingpage|livingroom)\/?$/.test(page.pathname));}
+function isClassroom(page){
+ return page.hostname==='interactivemeta.cmc.zju.edu.cn'||!!root.ZYClassroomSites.classroomPath(page)||root.ZYClassroomSites.isInteractiveLesson(page);
+}
 function voicePane(){
  // studentsrs keeps an empty tab shell beside its actual live caption list.
  // Limit this fallback to that pair: an empty replay caption list must not
  // fall through to the separate transform-wrapper search results.
  const replay=document.querySelector('#pane-voice'),live=document.querySelector('.trans-contain');
  if(replay&&!replay.querySelector('.trans-item')&&live?.querySelector('.trans-item'))return live;
- return replay||document.querySelector('.spoken-language-body .voice-body_wrap')||document.querySelector('.transform-wrapper .trans-list_wrap')||live;
+ return replay||document.querySelector(':is(.spoken-language-body,.spoken-language-body-new) .voice-body_wrap')||document.querySelector('.transform-wrapper .trans-list_wrap')||live;
 }
 function voiceContent(element,parseTime){
  return [...(element?.querySelectorAll('.trans-item')||[])].map(row=>{
@@ -623,12 +675,11 @@ function voiceContent(element,parseTime){
  }).filter(row=>row.original);
 }
 function voiceRows(element,parseTime){return voiceContent(element,parseTime).filter(row=>Number.isFinite(row.start)).map(({element,...row})=>row);}
-function isLivingroom(){return location.hostname==='classroom.zju.edu.cn'&&/^\/livingroom\/?$/.test(location.pathname);}
-function liveTranscriptPane(){return isLivingroom()?document.querySelector('.spoken-language-body > .live-spoken-body'):null;}
+function liveTranscriptPane(){return root.ZYClassroomSites.classroomPath(location)?document.querySelector(':is(.spoken-language-body,.spoken-language-body-new) > .live-spoken-body'):null;}
 function liveTranscriptRows(element){
  return [...(element?.querySelectorAll(':scope > .video-trans-item > p')||[])].map(text=>({element:text.parentElement,original:text.textContent.trim(),translation:''})).filter(row=>row.original);
 }
-function isLivingroomLiveVideo(video){return video?.id==='cmc_player_video'&&isLivingroom()&&!!document.querySelector('.header-status-living');}
+function isLivingroomLiveVideo(video){return video?.id==='cmc_player_video'&&!!root.ZYClassroomSites.classroomPath(location)&&!!document.querySelector('.header-status-living');}
 const imageSelector='#pane-ppt img,.note-ppt_item img,.ppt-section-wrapper .ppt-item-wrapper img';
 function imageURL(image){
  for(const raw of [image.getAttribute('data-src'),image.getAttribute('data-original'),image.currentSrc,image.getAttribute('src')]){
@@ -654,24 +705,29 @@ function slides(parseTime){
  if(activeIndex<0&&!replay)activeIndex=entries.findIndex(e=>{const mask=e.image.closest('.note-ppt_item')?.querySelector('.ppt_mask');return mask&&getComputedStyle(mask).display==='none';});
  return{element:replay||list||current?.parentElement||replayPane||null,items:images,entries,activeIndex,signature:JSON.stringify(entries.map(e=>[e.url,e.time]))};
 }
+function isStudentLiveVideo(video){
+ if(!root.ZYClassroomSites.isStudentStream(location))return false;
+ const stream=video.closest('#stream-list-wrapper');
+ return !!video.srcObject||!!stream&&getComputedStyle(stream).display!=='none';
+}
 function isLive(video){
  if(!video)return false;
- const route=location.hash+location.pathname,stream=video.closest('#stream-list-wrapper');
- const studentLive=/^#\/studentsrs(?:[/?]|$)/i.test(location.hash)&&stream&&getComputedStyle(stream).display!=='none';
- return /(?:^|[\/#?&=])live(?:[\/?&=]|$)/i.test(route)||!!video.srcObject||!!studentLive||(!Number.isFinite(video.duration)&&!!video.closest('.player-wrapper'));
+ const route=location.hash+location.pathname;
+ return isLivingroomLiveVideo(video)||/(?:^|[\/#?&=])live(?:[\/?&=]|$)/i.test(route)||!!video.srcObject||isStudentLiveVideo(video)||(!Number.isFinite(video.duration)&&!!video.closest('.player-wrapper'));
 }
 // Paid OCR and reminders require positive classroom evidence. isLive also
 // supplies a player fallback while replay metadata is loading.
 function classroomMode(video,localPlayback=false){
  if(!video)return '';
  if(localPlayback)return 'replay';
- if(location.hostname==='classroom.zju.edu.cn'){
-  if(/^\/livingpage\/?$/.test(location.pathname))return 'replay';
-  if(isLivingroom()&&document.querySelector('.header-status-living'))return isLivingroomLiveVideo(video)?'live':'';
- }else if(location.hostname==='interactivemeta.cmc.zju.edu.cn'){
+ const classroom=root.ZYClassroomSites.classroomPath(location);
+ if(classroom){
+  if(document.querySelector('.header-status-living'))return isLivingroomLiveVideo(video)?'live':'';
+  if(video.id==='cmc_player_video'&&document.querySelector('.header-status-video'))return 'replay';
+  if(classroom==='/livingpage')return 'replay';
+ }else if(root.ZYClassroomSites.isInteractive(location)){
   if(/^#\/live(?:[/?]|$)/i.test(location.hash))return 'live';
-  const stream=video.closest('#stream-list-wrapper');
-  if(/^#\/studentsrs(?:[/?]|$)/i.test(location.hash)&&(video.srcObject||stream&&getComputedStyle(stream).display!=='none'))return 'live';
+  if(isStudentLiveVideo(video))return 'live';
  }
  return Number.isFinite(video.duration)&&video.duration>0?'replay':'';
 }
@@ -1123,7 +1179,7 @@ const noteCacheLimit=40;
 
 function mountTimetable(){
   const extension=runtime();
-  if(!extension || location.hostname!=='classroom.zju.edu.cn' || !/^\/(?:coursepage\/?)?$/.test(location.pathname))return;
+  if(!extension || !globalThis.ZYClassroomSites.isTimetable(location))return;
   const selector='.personal_course_table .class_opt, .my-course-day-wrapper .day-type-list > div';
   const buttons=new WeakMap();
   const section=document.createElement('style');
@@ -1131,7 +1187,7 @@ function mountTimetable(){
   document.head.append(section);
   let timer, navigation=Promise.resolve(), normalClick=0, sourcePath='', releaseTimer;
   function update(){
-    if(sourcePath && sourcePath!==location.pathname && /^\/living(?:room|page)\/?$/.test(location.pathname)){
+    if(sourcePath && sourcePath!==location.pathname && globalThis.ZYClassroomSites.classroomPath(location)){
       location.reload();
       return;
     }
@@ -1490,8 +1546,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, readSlideImage, lo
     #storm-reader .storm-line .storm-translation{margin-top:4px;color:#405674;font-size:13px}
     #storm-reader .storm-reference{display:flex;gap:6px;flex-wrap:wrap;color:#506783;margin-top:7px}
     #storm-reader .storm-summary{color:#193664;padding:8px 0 14px;margin-bottom:2px}
-    #storm-reader .storm-summary-line{display:grid;gap:5px;padding:8px 12px;border-inline-start:3px solid #5378b2;background:#eff4ff;border-radius:0 7px 7px 0}
-    #storm-reader .storm-summary h3{flex:none;font-size:12px;font-weight:600;color:#405674}
+    #storm-reader .storm-summary-line{padding:8px 12px;border-inline-start:3px solid #5378b2;background:#eff4ff;border-radius:0 7px 7px 0}
     #storm-reader .storm-summary .storm-topic{font-size:clamp(20px,4.2cqi,27px);font-weight:750;line-height:1.4}
     #storm-reader .storm-summary details{margin-top:7px;font-size:13px;color:#405674}
     #storm-reader .storm-summary details p{margin-top:4px}
@@ -2424,7 +2479,10 @@ function mount({shadow, entry, read, gateway, sync, getTerms, readSlideImage, lo
   }
   function renderTopic(summary){
     const box=el('section','','storm-summary'), heading=el('div','','storm-summary-line');
-    const topic=summary.trim().replace(/\s+/g,' ');
+    const topic=summary.trim().replace(/\s+/g,' ')
+      .replace(/^本页(?:主题|讲什么)(?:\s*[：:，,。？?]\s*|\s+|$)/u,'')
+      .replace(/^(?:(?:本页|这一页|老师(?:在本页)?)\s*(?:主要)?\s*(?:讲解|讲述|讲|介绍|说明|讨论|解释|阐述)(?:了|的是)?|说明了)[\s：:，,。]*/u,'');
+    if(!topic)return doc.createDocumentFragment();
     const limit=24, characters=Array.from(topic);
     let preview=topic;
     if(characters.length>limit){
@@ -2432,7 +2490,7 @@ function mount({shadow, entry, read, gateway, sync, getTerms, readSlideImage, lo
       const clause=prefix.match(/^(.{6,}?)[，。！？；]/u)?.[1];
       preview=clause||characters.slice(0,limit).join('').trimEnd()+'…';
     }
-    heading.append(el('h3','本页主题'),el('p',preview,'storm-topic'));
+    heading.append(el('h3',preview,'storm-topic'));
     box.append(heading);
     if(preview!==topic){
       const more=el('details');
@@ -3601,9 +3659,9 @@ function classroomLink(location,replay){
  }
  if(!safe.has('course_id')||!safe.has('sub_id'))return '';
  const hash=location.hash.split('?')[0];
- const path=location.pathname.replace(/\/$/,'');
- if(path==='/livingroom'||replay&&path==='/livingpage')return location.origin+path+'?'+safe;
- if(replay?hash==='#/replay':hash==='#/studentsrs'||hash==='#/live')return location.origin+'/'+hash+'?'+safe;
+ const sites=globalThis.ZYClassroomSites,path=sites.classroomPath(location);
+ if(path)return location.origin+path+'?'+safe;
+ if(sites.isInteractive(location)&&(replay?hash==='#/replay':['#/studentsrs','#/studentsrssimple','#/live'].includes(hash)))return location.origin+'/'+hash+'?'+safe;
  return '';
 }
 
@@ -3936,7 +3994,8 @@ function reference(slide,course){
  if(!slide?.url||!course)return null;
  try{
   const url=new URL(slide.url);
-  if(!/^https?:$/.test(url.protocol)||url.username||url.password||!(url.hostname==='cmc.zju.edu.cn'||url.hostname.endsWith('.cmc.zju.edu.cn')))return null;
+  const sites=root.ZYClassroomSites??require('./classroom-sites.js');
+  if(!/^https?:$/.test(url.protocol)||url.username||url.password||!sites.isImage(url))return null;
   return {course,key:url.host+url.pathname+url.search,index:slide.index,time:slide.time};
  }catch{return null;}
 }
@@ -4597,7 +4656,7 @@ function mount({shadow,host,getVideo,getLocal,getCues,getCourse,getClock,getSeek
  window.addEventListener('keydown',event=>{
   const video=getVideo();if(!video||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||![' ','Spacebar','ArrowLeft','ArrowRight'].includes(event.key))return;
   const target=event.composedPath()[0];if(isEditing(target)||shadow.querySelector('dialog[open]')||!$('settings-dialog').hidden||target?.closest?.('#ai-learning,#ai-crop,#storm-reader'))return;
-  if(target?.closest?.('#slides')&&event.key!==' ')return;
+  if(target?.closest?.('#slides,#video-edit-box')&&event.key!==' ')return;
   if([' ','Spacebar'].includes(event.key)&&target?.closest?.('button,summary,a,[role=button]'))return;
   // Native range inputs, text fields and settings retain their own keyboard semantics.
   event.preventDefault();event.stopImmediatePropagation();
@@ -5821,7 +5880,7 @@ if(typeof module==='object'&&module.exports)module.exports={create};else root.ZY
     });}
     function imageBlob(url,signal){return new Promise((resolve,reject)=>{
       let parsed;try{parsed=new URL(url,doc.baseURI);}catch(_){reject(new Error('当前 PPT 图片地址无效。'));return;}
-      if(!['http:','https:'].includes(parsed.protocol) || parsed.username || parsed.password || !(parsed.hostname==='cmc.zju.edu.cn'||parsed.hostname.endsWith('.cmc.zju.edu.cn'))){reject(new Error('当前 PPT 图片来自尚未授权的地址，请截图后粘贴提问。'));return;}
+      if(!['http:','https:'].includes(parsed.protocol) || parsed.username || parsed.password || !globalThis.ZYClassroomSites.isImage(parsed)){reject(new Error('当前 PPT 图片来自尚未授权的地址，请截图后粘贴提问。'));return;}
       // Older classroom pages still expose HTTP image URLs. Read the school copy
       // over HTTPS, then draw its local Blob so cross-origin images remain readable.
       parsed.protocol='https:';
@@ -6861,7 +6920,7 @@ return {create,opaque,courseKey,MAX_EVENTS,MAX_BATCH};
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.ZYGateway=api;})(globalThis,function(){
 'use strict';
 const DEFAULT_ORIGIN="https://47.77.182.216.sslip.io/gateway";
-const CLIENT_VERSION='0.20.203';
+const CLIENT_VERSION='0.20.210';
 function clientHeaders(){return {'X-Client-Version':CLIENT_VERSION,'X-Client-Channel':'userscript'};}
 const KEY='gateway-account-v1',APP='zhiyun-subtitles',CLIENT=globalThis.ZY_CLIENT_TYPE||'userscript';
 function baseURL(value){const u=new URL(String(value).trim());if(u.username||u.password||u.search||u.hash||!['/','/gateway','/gateway/'].includes(u.pathname)||(u.protocol!=='https:'&&!(u.protocol==='http:'&&['localhost','127.0.0.1'].includes(u.hostname))))throw Error('请填写 HTTPS 服务地址；本机调试可使用 http://127.0.0.1:8080');return u.origin+(u.pathname==='/'?'':'/gateway');}
@@ -11386,12 +11445,11 @@ const ZY_ONBOARDING_ARTWORK="data:image/webp;base64,UklGRvzlBwBXRUJQVlA4WAoAAAAw
 (function () {
   'use strict';
   const ARK_URL = 'https://ark.cn-beijing.volces.com/api/v3/responses';
-  const isCacheMediaHost=hostname=>hostname==='cmc.zju.edu.cn'||hostname.endsWith('.cmc.zju.edu.cn');
   function downloadVideo(request,url,{signal,limit,range=null,validator=null,onProgress=()=>{}}) {
     return new Promise((resolve,reject)=>{
-      const {hostname,protocol}=new URL(url);
-      if(!isCacheMediaHost(hostname) || !['https:','http:'].includes(protocol)) {
-        reject(new Error('尚未授权此视频地址（'+hostname+'）。视频缓存仅支持智云课堂 CMC 域名。'));return;
+      const source=new URL(url),{hostname,protocol}=source;
+      if(!ZYClassroomSites.isVideo(source)||source.username||source.password||!['https:','http:'].includes(protocol)) {
+        reject(new Error('尚未授权此课程视频地址（'+hostname+'）。'));return;
       }
       let handle,settled=false;
       const finish=(error,blob)=>{if(settled)return;settled=true;signal?.removeEventListener('abort',abort);error?reject(error):resolve(blob);};
@@ -11817,7 +11875,9 @@ const ZY_ONBOARDING_ARTWORK="data:image/webp;base64,UklGRvzlBwBXRUJQVlA4WAoAAAAw
   function courseIdentity(hash, search = typeof location !== 'undefined' ? location.search : '') {
     const params=new URLSearchParams(String(search).replace(/^\?/,''));
     for(const [key,value] of new URLSearchParams(String(hash).split('?')[1] || ''))params.set(key,value);
-    return JSON.stringify(['course_id','sub_id','tenant_code'].map(key=>params.get(key)));
+    const ids=['course_id','sub_id','tenant_code'].map(key=>params.get(key));
+    if(typeof location!=='undefined'&&ZYClassroomSites.isHzcu(location))ids.push('hzcu');
+    return JSON.stringify(ids);
   }
   function slideTime(text) {
     const match=String(text).trim().match(/^(?:(\d+):)?([0-5]?\d):([0-5]\d)$/);
@@ -11915,7 +11975,24 @@ const ZY_ONBOARDING_ARTWORK="data:image/webp;base64,UklGRvzlBwBXRUJQVlA4WAoAAAAw
     return;
   }
   ZYAppearance.configure(GM_getValue,GM_setValue);
-  if(!ZYClassroomMedia.isClassroom(location)){
+  const classroom=ZYClassroomMedia.isClassroom(location);
+  if(ZYClassroomSites.isClassroomHost(location)||ZYClassroomSites.isHzcu(location)){
+    // Vue can swap between the timetable and player without loading a new document.
+    function refreshLessonSurface(){
+      if(ZYClassroomMedia.isClassroom(location)===classroom)return;
+      watchLessonSurface.disconnect();
+      window.navigation?.removeEventListener('currententrychange',refreshLessonSurface);
+      window.removeEventListener('popstate',refreshLessonSurface);
+      window.removeEventListener('hashchange',refreshLessonSurface);
+      location.reload();
+    }
+    const watchLessonSurface=new MutationObserver(refreshLessonSurface);
+    watchLessonSurface.observe(document.body,{childList:true,subtree:true});
+    window.navigation?.addEventListener('currententrychange',refreshLessonSurface);
+    window.addEventListener('popstate',refreshLessonSurface);
+    window.addEventListener('hashchange',refreshLessonSurface);
+  }
+  if(!classroom){
     ZYStormReading.mountTimetable();
     const web=ZYWebAssistant.mount({request:GM_xmlhttpRequest,getValue:GM_getValue,setValue:GM_setValue});
     if(typeof GM_registerMenuCommand==='function')GM_registerMenuCommand('截图与工具条设置',()=>web?.openSettings('capture'));
@@ -11950,18 +12027,21 @@ const ZY_ONBOARDING_ARTWORK="data:image/webp;base64,UklGRvzlBwBXRUJQVlA4WAoAAAAw
     #compact{z-index:40;pointer-events:auto;position:fixed;right:20px;top:60px;border-radius:18px;background:#fafbf6;box-shadow:0 5px 20px #18392b30}
     #align-progress{width:100%;height:7px;accent-color:#619574;display:block;margin-top:12px} #align-label{display:block;font-size:11px;color:#5a7e63;margin-top:5px}
     #slides{z-index:5;pointer-events:auto;position:fixed;background:#090b0b;border:1px solid #ffffff20;border-radius:10px;overflow:hidden;box-shadow:0 8px 28px #0006;min-width:0;min-height:0}
-    #slide-toolbar{position:absolute;z-index:1;bottom:8px;left:8px;right:8px;display:flex;gap:4px;align-items:center;justify-content:center;padding:5px;flex-wrap:wrap;background:#141a18e8;border-radius:10px;font-size:12px;color:#eee;opacity:0;transition:opacity .15s;pointer-events:none}
+    #slide-controls{position:absolute;z-index:1;bottom:8px;left:8px;right:8px;display:flex;flex-direction:column;max-height:calc(100% - 16px);pointer-events:none}
+    #slide-toolbar{display:flex;flex-wrap:wrap;gap:4px;align-items:center;align-content:flex-start;justify-content:center;min-height:0;padding:5px;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;background:#141a18e8;border-radius:10px;font-size:12px;color:#eee;opacity:0;transition:opacity .15s;pointer-events:none}
+    #slide-toolbar>*{max-width:100%}
+    #slide-toolbar #slide-seek{overflow-wrap:anywhere}
     #slides:hover #slide-toolbar,#slides:focus-within #slide-toolbar{opacity:1;pointer-events:auto}
     #slide-toolbar button{padding:5px 7px;background:transparent;color:#eee;border-color:#ffffff25;border-radius:7px} #slide-toolbar button:hover{background:#ffffff20} #slide-page{font-variant-numeric:tabular-nums}
     #slide-toolbar #slide-seek:not(:disabled){background:#263e32;border-color:#a8dbb970;color:#daffe6}
     #slide-toolbar #slide-seek:not(:disabled):hover{background:#355544}
     #slide-toolbar #slide-seek:disabled{color:#ddd}
-    #slide-seek-status{position:absolute;z-index:7;bottom:52px;left:8px;right:8px;margin:0;padding:6px 8px;border-radius:7px;background:#141a18f5;color:#fff;pointer-events:none}
+    #slide-seek-status{position:absolute;bottom:calc(100% + 4px);left:0;right:0;margin:0;padding:6px 8px;border-radius:7px;background:#141a18f5;color:#fff;pointer-events:none}
     #slide-seek-status:empty{clip-path:inset(50%)}
     #slide-viewport{position:relative;width:100%;height:100%;overflow:hidden;background:inherit;touch-action:none;cursor:move}
     #slide-viewport[data-ppt-zoomed]{cursor:grab}
     #slide-viewport[data-ppt-panning]{cursor:grabbing}
-    #slide-toolbar>.zy-ppt-view-controls{flex-basis:100%;justify-content:center}
+    #slide-toolbar>.zy-ppt-view-controls{min-width:0;justify-content:center}
     #slides:has(#slide-thumbs:not([hidden])) .zy-ppt-view-controls{display:none}
     #slide-image{display:block;width:100%;height:100%;object-fit:contain;user-select:none;-webkit-user-drag:none}
     #slide-resize{position:absolute;right:0;bottom:0;width:24px;height:24px;padding:0;border:0;border-radius:6px 0 0 0;background:#141a18cc;color:#ddd;cursor:nwse-resize;touch-action:none;font-size:16px}
@@ -11972,16 +12052,13 @@ const ZY_ONBOARDING_ARTWORK="data:image/webp;base64,UklGRvzlBwBXRUJQVlA4WAoAAAAw
     .slide-edge[data-edge=top]{top:0;left:12px;right:12px;height:8px;cursor:ns-resize}
     .slide-edge[data-edge=bottom]{bottom:0;left:12px;right:26px;height:8px;cursor:ns-resize}
     #slide-resize{z-index:3}
-    #slide-thumbs{position:absolute;z-index:5;left:0;right:0;bottom:60px;height:auto;max-height:calc(100% - 60px);display:flex;flex-direction:column;background:#141a18f5;color:#eee;box-shadow:0 -8px 24px #0005;cursor:default;box-sizing:border-box;border-radius:12px 12px 0 0;overflow:auto}
-    #slides:has(#slide-thumbs:not([hidden])) #slide-toolbar{z-index:6;opacity:1;pointer-events:auto;flex-wrap:nowrap;overflow-x:auto;justify-content:safe center}
-    #slides:has(#slide-thumbs:not([hidden])) #slide-toolbar>*{flex-shrink:0;white-space:nowrap}
+    #slide-thumbs{display:flex;flex-direction:column;min-height:0;margin-bottom:4px;background:#141a18f5;color:#eee;box-shadow:0 -8px 24px #0005;cursor:default;border-radius:12px 12px 0 0;overflow:auto;pointer-events:auto}
+    #slide-thumbs:not([hidden]) + #slide-toolbar{opacity:1;pointer-events:auto}
     #slide-thumbs[hidden]{display:none}
     #slide-thumbs header{background:#1b2520;flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px;border-bottom:1px solid #ffffff25;font-size:12px}
     #slide-thumbs-close{padding:5px 8px;background:transparent;color:#fff;border-color:#ffffff40}
-    #slide-toolbar{flex-wrap:nowrap;overflow-x:auto;justify-content:safe center}
-    #slide-toolbar>*{flex-shrink:0;white-space:nowrap}
     #slides[data-ppt-sync-open] #slide-toolbar{opacity:1;pointer-events:auto}
-    #slide-toolbar #slide-ppt-sync{display:inline-flex;align-items:center;gap:4px;flex-shrink:0}
+    #slide-toolbar #slide-ppt-sync{display:inline-flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:4px}
     #slide-toolbar #slide-ppt-sync[hidden]{display:none}
     #slide-toolbar #slide-ppt-sync label{display:inline-flex;align-items:center;gap:3px;margin:0;color:#eee;font-size:12px}
     #slide-toolbar #ppt-offset{width:64px;max-width:none;padding:4px;background:#222b26;color:#fff;border:1px solid #ffffff40;border-radius:5px;font-size:12px}
@@ -12005,8 +12082,11 @@ const ZY_ONBOARDING_ARTWORK="data:image/webp;base64,UklGRvzlBwBXRUJQVlA4WAoAAAAw
     .layout-handle span{position:absolute;left:4px;top:4px;padding:4px 8px;border-radius:7px;background:#234a3eeb;color:#fff;font-size:12px;pointer-events:none}
     .layout-handle button{position:absolute;right:0;bottom:0;margin:0;width:28px;height:28px;padding:0;cursor:nwse-resize;touch-action:none;background:#234a3e;color:white}
     #video-edit-box{pointer-events:none;outline:none;background:none}
-    #video-edit-box button{pointer-events:auto;right:0;bottom:0;width:22px;height:22px;min-width:0;min-height:0;border:0;border-radius:6px 0 0 0;background:#121820aa;color:white;opacity:0;font:14px/22px sans-serif}
-    #video-edit-box[data-hover] button,#video-edit-box button:hover,#video-edit-box button:focus-visible{opacity:1}
+    #video-edit-box button{pointer-events:auto;width:26px;height:26px;min-width:0;min-height:0;border:0;background:#121820c7;color:white;opacity:.82;font:16px/26px sans-serif}
+    #video-edit-box button:hover,#video-edit-box button:focus-visible,#video-edit-box button:active{opacity:1}
+    #video-move{inset:0 auto auto 0;border-radius:0 0 6px 0;cursor:grab}
+    #video-move:active{cursor:grabbing}
+    #video-resize{border-radius:6px 0 0 0}
     #caption-edit-box[data-quick]{outline:none;background:none;cursor:grab}
     #caption-edit-box[data-quick]:active{cursor:grabbing}
     #caption-edit-box[data-quick] span{top:auto;bottom:calc(100% + 4px);opacity:0}
@@ -12016,12 +12096,12 @@ const ZY_ONBOARDING_ARTWORK="data:image/webp;base64,UklGRvzlBwBXRUJQVlA4WAoAAAAw
     @media(prefers-reduced-motion:reduce){*{transition:none!important}}
   </style>
   <div id="caption" hidden><div id="original"></div><div id="translation"></div></div>
-  <div id="video-edit-box" class="layout-handle" hidden><button type="button" aria-label="缩放视频" title="拖动缩放视频">◢</button></div>
+  <div id="video-edit-box" class="layout-handle" hidden><button id="video-move" type="button" aria-label="移动视频" title="拖动移动视频；方向键微调">✥</button><button id="video-resize" type="button" aria-label="缩放视频" title="拖动等比缩放；方向键微调">◢</button></div>
   <div id="caption-edit-box" class="layout-handle" hidden><span>拖动字幕 · 右下角调宽度和字号</span><button aria-label="缩放字幕">◢</button></div>
   <button id="compact" hidden aria-label="展开字幕设置">🌱 字幕</button>
   <section id="slides" hidden aria-label="课程幻灯片">
     <div id="slide-viewport" tabindex="0" aria-label="PPT 悬浮窗，拖动图片移动窗口"><img id="slide-image" draggable="false" alt="课程 PPT"></div>
-    <aside id="slide-thumbs" hidden aria-label="PPT 缩略图">
+    <div id="slide-controls"><aside id="slide-thumbs" hidden aria-label="PPT 缩略图">
       <header><strong>快速选页</strong><button id="slide-thumbs-close" aria-label="收起 PPT 缩略图">↓ 收起</button></header>
       <div id="slide-thumbs-strip">
         <button id="slide-thumbs-left" class="slide-thumbs-arrow" type="button" aria-label="向左滚动缩略图" aria-controls="slide-thumbs-list" disabled>‹</button>
@@ -12029,7 +12109,7 @@ const ZY_ONBOARDING_ARTWORK="data:image/webp;base64,UklGRvzlBwBXRUJQVlA4WAoAAAAw
         <button id="slide-thumbs-right" class="slide-thumbs-arrow" type="button" aria-label="向右滚动缩略图" aria-controls="slide-thumbs-list" disabled>›</button>
       </div>
     </aside>
-    <nav id="slide-toolbar" aria-label="PPT 翻页"><button id="slide-prev">← 上页</button><span id="slide-page"></span><button id="slide-next">下页 →</button><button id="slide-seek" type="button" disabled>本页暂无讲解时间</button><button id="slide-thumbs-toggle" aria-label="展开 PPT 缩略图" aria-expanded="false" aria-controls="slide-thumbs">▣ 选页 ↑</button><button id="slide-follow" aria-pressed="true">✓ 跟随老师</button><span id="slide-ppt-sync" hidden role="group" aria-label="PPT 时间校准"><button id="ppt-align-page" title="老师刚换到此页时暂停视频，选中对应页后点击校准">此页刚开始</button><label><input id="ppt-offset" aria-label="PPT 偏移秒数" title="正数延后，负数提前；上下键每次调整 1 秒" type="number" min="-3600" max="3600" step="1" value="0">秒</label><span id="ppt-sync-hint" role="status"></span></span><button id="ppt-sync-toggle" type="button" aria-label="展开 PPT 时间校准" aria-expanded="false" aria-controls="slide-ppt-sync">＋</button><button id="slide-close" hidden aria-hidden="true" tabindex="-1">关闭 PPT</button></nav><p id="slide-seek-status" role="status"></p><button id="slide-resize" aria-label="调整 PPT 窗口大小" title="拖拽缩放；方向键微调">◢</button>
+    <nav id="slide-toolbar" aria-label="PPT 翻页"><button id="slide-prev">← 上页</button><span id="slide-page"></span><button id="slide-next">下页 →</button><button id="slide-seek" type="button" disabled>本页暂无讲解时间</button><button id="slide-thumbs-toggle" aria-label="展开 PPT 缩略图" aria-expanded="false" aria-controls="slide-thumbs">▣ 选页 ↑</button><button id="slide-follow" aria-pressed="true">✓ 跟随老师</button><span id="slide-ppt-sync" hidden role="group" aria-label="PPT 时间校准"><button id="ppt-align-page" title="老师刚换到此页时暂停视频，选中对应页后点击校准">此页刚开始</button><label><input id="ppt-offset" aria-label="PPT 偏移秒数" title="正数延后，负数提前；上下键每次调整 1 秒" type="number" min="-3600" max="3600" step="1" value="0">秒</label><span id="ppt-sync-hint" role="status"></span></span><button id="ppt-sync-toggle" type="button" aria-label="展开 PPT 时间校准" aria-expanded="false" aria-controls="slide-ppt-sync">＋</button><button id="slide-close" hidden aria-hidden="true" tabindex="-1">关闭 PPT</button></nav><p id="slide-seek-status" role="status"></p></div><button id="slide-resize" aria-label="调整 PPT 窗口大小" title="拖拽缩放；方向键微调">◢</button>
     <button class="slide-edge" data-edge="left" aria-label="调整 PPT 左边缘"></button><button class="slide-edge" data-edge="right" aria-label="调整 PPT 右边缘"></button><button class="slide-edge" data-edge="top" aria-label="调整 PPT 上边缘"></button><button class="slide-edge" data-edge="bottom" aria-label="调整 PPT 下边缘"></button>
   </section>
   <section id="panel" aria-label="浙大上课爽">
@@ -12445,7 +12525,6 @@ const ZY_ONBOARDING_ARTWORK="data:image/webp;base64,UklGRvzlBwBXRUJQVlA4WAoAAAAw
     $('slide-ppt-sync').hidden=!open;$('slides').toggleAttribute('data-ppt-sync-open',open);
     $('ppt-sync-toggle').textContent=open?'−':'＋';$('ppt-sync-toggle').setAttribute('aria-expanded',String(open));
     $('ppt-sync-toggle').setAttribute('aria-label',open?'收起 PPT 时间校准':'展开 PPT 时间校准');
-    if(open){const toolbar=$('slide-toolbar');toolbar.scrollLeft=toolbar.scrollWidth-toolbar.clientWidth;}
   }
   $('ppt-sync-toggle').onclick=()=>setPptControlsOpen($('slide-ppt-sync').hidden);
   $('slide-ppt-sync').addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();setPptControlsOpen(false);$('ppt-sync-toggle').focus();}});
@@ -12762,6 +12841,15 @@ const ZY_ONBOARDING_ARTWORK="data:image/webp;base64,UklGRvzlBwBXRUJQVlA4WAoAAAAw
     manualVideo={stage:focusBounds(false),rect,scrollX:window.scrollX,scrollY:window.scrollY};
     setVideoBox(rect);
   }
+  const layoutDragThreshold=5;
+  const layoutKeySteps={ArrowLeft:[-16,0],ArrowRight:[16,0],ArrowUp:[0,-16],ArrowDown:[0,16]};
+  function resizeMediaWindow({left,top,width,height},dx,dy,minWidth=Math.min(width,160)) {
+    const ratio=width/height;
+    // Project pointer movement onto the diagonal from the fixed top-left corner.
+    const delta=(dx+dy/ratio)/(1+1/(ratio*ratio));
+    const nextWidth=Math.max(minWidth,Math.min(innerWidth*2,innerHeight*2*ratio,width+delta));
+    return {left,top,width:nextWidth,height:nextWidth/ratio};
+  }
   function setVideoBox(r) {
     if(splitControls===null){splitControls=localPlayback?.video===splitVideo?localPlayback.controls:splitVideo.controls;splitVideo.setAttribute('data-zy-original-controls',String(splitControls));}
     splitVideo.controls=localPlayback?.video===splitVideo?false:splitControls;splitVideo.setAttribute('data-zy-moved-video','true');
@@ -12791,15 +12879,22 @@ const ZY_ONBOARDING_ARTWORK="data:image/webp;base64,UklGRvzlBwBXRUJQVlA4WAoAAAAw
     return new DOMRect(left+offset(px,w-width,sx),top+offset(py||'50%',h-height,sy),width,height);
   }
   function updateEditHandles() {
-    for(const [id,target] of [['video-edit-box',mainVideo],['caption-edit-box',$('caption')]]) {
-      const box=$(id);
-      const captionHandle=id==='caption-edit-box';
-      const quick=captionHandle && !editingLayout && ZYClassroomMedia.isLive(mainVideo);
-      if(captionHandle)box.toggleAttribute('data-quick',quick);
-      box.hidden=!target || (captionHandle && (layoutMode==='focus' || target.hidden || (!editingLayout && !quick)));
-      if(box.hidden) continue;
-      const r=captionHandle?target.getBoundingClientRect():videoPictureRect(target);
-      Object.assign(box.style,{left:r.left+'px',top:r.top+'px',width:r.width+'px',height:r.height+'px'});
+    const videoBox=$('video-edit-box');
+    videoBox.hidden=!mainVideo||stormReading?.active();
+    if(!videoBox.hidden){
+      const r=videoPictureRect(mainVideo);
+      const left=Math.max(0,r.left),top=Math.max(0,r.top);
+      const width=Math.min(innerWidth,r.right)-left,height=Math.min(innerHeight,r.bottom)-top;
+      videoBox.hidden=width<26||height<26;
+      if(!videoBox.hidden)Object.assign(videoBox.style,{left:left+'px',top:top+'px',width:width+'px',height:height+'px'});
+    }
+    const caption=$('caption'),captionBox=$('caption-edit-box');
+    const quick=!editingLayout && ZYClassroomMedia.isLive(mainVideo);
+    captionBox.toggleAttribute('data-quick',quick);
+    captionBox.hidden=layoutMode==='focus'||caption.hidden||(!editingLayout&&!quick);
+    if(!captionBox.hidden){
+      const r=caption.getBoundingClientRect();
+      Object.assign(captionBox.style,{left:r.left+'px',top:r.top+'px',width:r.width+'px',height:r.height+'px'});
     }
   }
   $('edit-layout').onclick=()=>{
@@ -12807,7 +12902,7 @@ const ZY_ONBOARDING_ARTWORK="data:image/webp;base64,UklGRvzlBwBXRUJQVlA4WAoAAAAw
     $('edit-layout').textContent=editingLayout?'完成调整':'调整字幕';updateEditHandles();
   };
   {
-    const box=$('video-edit-box'),corner=box.querySelector('button');
+    const box=$('video-edit-box'),move=$('video-move'),corner=$('video-resize');
     let drag=null,suppressClick=false;
     function onPicture(e) {
       if(!mainVideo)return false;
@@ -12819,35 +12914,42 @@ const ZY_ONBOARDING_ARTWORK="data:image/webp;base64,UklGRvzlBwBXRUJQVlA4WAoAAAAw
       const r=videoPictureRect(mainVideo);
       return e.clientX>=r.left && e.clientX<r.right && e.clientY>=r.top && e.clientY<r.bottom;
     }
+    function adjustVideo(start,dx,dy,resize) {
+      const {left,top,width,height}=start;
+      const rect=resize?resizeMediaWindow(start,dx,dy):{
+        left:Math.max(72-width,Math.min(innerWidth-72,left+dx)),
+        top:Math.max(36-height,Math.min(innerHeight-36,top+dy)),width,height};
+      placeManualVideo(rect);
+      for(const [id,n] of [['video-x',rect.left],['video-y',rect.top],['video-w',rect.width],['video-h',rect.height]])$(id).value=Math.round(n);
+      updateEditHandles();
+    }
+    box.addEventListener('keydown',e=>{
+      const step=layoutKeySteps[e.key];
+      if(!step||!mainVideo)return;
+      const rect=videoPictureRect(mainVideo);
+      if(!ensureEditableVideo())return;
+      e.preventDefault();
+      adjustVideo(rect,...step,e.target===corner);
+    });
     window.addEventListener('pointerdown',e=>{
       if(stormReading?.active()||e.button!==0||drag)return;
       suppressClick=false;
-      const resize=e.composedPath().includes(corner);
-      if(!mainVideo||(!resize&&!onPicture(e)))return;
+      const target=e.composedPath()[0],resize=target===corner,handle=resize||target===move;
+      if(!mainVideo||(!handle&&!onPicture(e)))return;
       const rect=videoPictureRect(mainVideo);
-      if(!resize && mainVideo.controls && e.clientY>mainVideo.getBoundingClientRect().bottom-48)return;
+      if(!handle && mainVideo.controls && e.clientY>mainVideo.getBoundingClientRect().bottom-48)return;
       drag={video:mainVideo,id:e.pointerId,x:e.clientX,y:e.clientY,rect,resize,moved:false};
-      if(resize)e.preventDefault();
+      if(handle)e.preventDefault();
     },true);
     window.addEventListener('pointermove',e=>{
-      if(!drag){
-        box.toggleAttribute('data-hover',e.composedPath().includes(corner)||onPicture(e));
-        return;
-      }
-      if(e.pointerId!==drag.id||mainVideo!==drag.video)return;
+      if(!drag||e.pointerId!==drag.id||mainVideo!==drag.video)return;
       if(!(e.buttons&1)){drag=null;return;}
       const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
-      if(!drag.moved && Math.hypot(dx,dy)<5)return;
+      if(!drag.moved && Math.hypot(dx,dy)<layoutDragThreshold)return;
       if(!ensureEditableVideo())return;
-      if(!drag.moved){box.setPointerCapture(e.pointerId);drag.moved=true;box.setAttribute('data-hover','');}
-      const {left,top,width,height}=drag.rect,ratio=width/height||16/9;
-      const delta=(dx+dy/ratio)/(1+1/(ratio*ratio));
-      const w=drag.resize?Math.max(Math.min(width,160),Math.min(innerWidth*2,innerHeight*2*ratio,width+delta)):width;
-      const rect={left:drag.resize?left:Math.max(72-w,Math.min(innerWidth-72,left+dx)),
-        top:drag.resize?top:Math.max(36-height,Math.min(innerHeight-36,top+dy)),width:w,height:w/ratio};
-      placeManualVideo(rect);
-      for(const [id,n] of [['video-x',rect.left],['video-y',rect.top],['video-w',rect.width],['video-h',rect.height]])$(id).value=Math.round(n);
-      updateEditHandles();e.preventDefault();e.stopPropagation();
+      if(!drag.moved){box.setPointerCapture(e.pointerId);drag.moved=true;}
+      adjustVideo(drag.rect,dx,dy,drag.resize);
+      e.preventDefault();e.stopPropagation();
     },true);
     function end(e){
       if(!drag||e.pointerId!==drag.id)return;
@@ -12920,6 +13022,10 @@ const ZY_ONBOARDING_ARTWORK="data:image/webp;base64,UklGRvzlBwBXRUJQVlA4WAoAAAAw
     const width=Math.min(b.width*4,Math.max(160,rect.width)),height=Math.min(b.height*4,Math.max(100,rect.height));
     Object.assign($('slides').style,{left:Math.max(72-width,Math.min(b.width-72,rect.left))+'px',top:Math.max(72-height,Math.min(b.height-72,rect.top))+'px',width:width+'px',height:height+'px'});
   }
+  function resizeSlideWindow(rect,dx,dy) {
+    const minWidth=Math.max(160,100*rect.width/rect.height);
+    applySlideGeometry(resizeMediaWindow(rect,dx,dy,minWidth));
+  }
   function saveSlideGeometry() {
     if(!splitVideo) return;
     slideManuallyPlaced=true;
@@ -12933,30 +13039,40 @@ const ZY_ONBOARDING_ARTWORK="data:image/webp;base64,UklGRvzlBwBXRUJQVlA4WAoAAAAw
   window.addEventListener('blur',finishSlideDrag);
   $('slide-viewport').addEventListener('lostpointercapture',finishSlideDrag);
   let resizing=null;
-  for(const handle of [$('slide-resize'),...shadow.querySelectorAll('.slide-edge')]) {
+  const slideResize=$('slide-resize');
+  for(const handle of [slideResize,...shadow.querySelectorAll('.slide-edge')]) {
     handle.addEventListener('pointerdown',e=>{
-      if(e.button!==0) return;
+      if(e.button!==0||resizing) return;
       const r=$('slides').getBoundingClientRect();
-      resizing={left:r.left,top:r.top,width:r.width,height:r.height,x:e.clientX,y:e.clientY,edge:handle.dataset.edge || 'corner'};
+      resizing={rect:r,x:e.clientX,y:e.clientY,id:e.pointerId,moved:false};
       handle.setPointerCapture(e.pointerId);e.preventDefault();e.stopPropagation();
     });
     handle.addEventListener('pointermove',e=>{
-      if(!resizing) return;
-      const r=resizing,dx=e.clientX-r.x,dy=e.clientY-r.y,next={...r};
-      if(r.edge==='left') {next.width=Math.max(160,r.width-dx);next.left=r.left+r.width-next.width;}
-      if(r.edge==='right' || r.edge==='corner') next.width=r.width+dx;
-      if(r.edge==='top') {next.height=Math.max(100,r.height-dy);next.top=r.top+r.height-next.height;}
-      if(r.edge==='bottom' || r.edge==='corner') next.height=r.height+dy;
+      if(resizing?.id!==e.pointerId) return;
+      const {rect:r,x,y}=resizing,dx=e.clientX-x,dy=e.clientY-y;
+      if(!resizing.moved && Math.hypot(dx,dy)<layoutDragThreshold)return;
+      resizing.moved=true;
+      if(handle===slideResize){resizeSlideWindow(r,dx,dy);return;}
+      const next={left:r.left,top:r.top,width:r.width,height:r.height};
+      if(handle.dataset.edge==='left') {next.width=Math.max(160,r.width-dx);next.left=r.right-next.width;}
+      if(handle.dataset.edge==='right') next.width=r.width+dx;
+      if(handle.dataset.edge==='top') {next.height=Math.max(100,r.height-dy);next.top=r.bottom-next.height;}
+      if(handle.dataset.edge==='bottom') next.height=r.height+dy;
       applySlideGeometry(next);
     });
-    for(const event of ['pointerup','pointercancel','lostpointercapture']) handle.addEventListener(event,()=>{if(resizing) saveSlideGeometry();resizing=null;});
+    for(const event of ['pointerup','pointercancel','lostpointercapture']) handle.addEventListener(event,e=>{
+      if(resizing?.id!==e.pointerId)return;
+      if(resizing.moved)saveSlideGeometry();
+      resizing=null;
+    });
   }
   $('reset-ppt').onclick=()=>{slideManuallyPlaced=false;GM_deleteValue(slideGeometryKey());if(splitVideo) restoreSlideGeometry();else showSlides();};
-  $('slide-resize').addEventListener('keydown',e=>{
-    const steps={ArrowRight:[20,0],ArrowLeft:[-20,0],ArrowUp:[0,-20],ArrowDown:[0,20]};
-    if(!steps[e.key]) return;
-    e.preventDefault();const r=$('slides').getBoundingClientRect(),[x,y]=steps[e.key];
-    applySlideGeometry({left:r.left,top:r.top,width:r.width+x,height:r.height+y});saveSlideGeometry();
+  slideResize.addEventListener('keydown',e=>{
+    const step=layoutKeySteps[e.key];
+    if(!step) return;
+    e.preventDefault();
+    resizeSlideWindow($('slides').getBoundingClientRect(),...step);
+    saveSlideGeometry();
   });
 
   function imagesIndex(image) {return ZYClassroomMedia.slides(slideTime).entries.findIndex(slide=>slide.image===image);}
@@ -12964,7 +13080,7 @@ const ZY_ONBOARDING_ARTWORK="data:image/webp;base64,UklGRvzlBwBXRUJQVlA4WAoAAAAw
   document.addEventListener('click', event=>{
     const card=event.target.closest?.('#pane-ppt .tab-ppt,.note-ppt_item');
     const image=card?.querySelector('img');
-    const pptButton=location.hostname!=='classroom.zju.edu.cn' && event.target.closest?.('.eve-student.ppt, #tab-ppt');
+    const pptButton=ZYClassroomSites.isInteractive(location) && event.target.closest?.('.eve-student.ppt, #tab-ppt');
     if(!image && !pptButton) return;
     if(showSlides()) { event.preventDefault(); event.stopImmediatePropagation(); if(image) {clearSlideSeek();slideFollowing=false;slideIndex=Math.max(0,imagesIndex(image));} renderSlide(); }
   },true);
@@ -13496,7 +13612,7 @@ const ZY_ONBOARDING_ARTWORK="data:image/webp;base64,UklGRvzlBwBXRUJQVlA4WAoAAAAw
     const {key,source}=media,ids=JSON.parse(key);
     if(!ids[0] || !ids[1])return null;
     try {const url=new URL(source);
-      if(!isCacheMediaHost(url.hostname) || !/^https?:$/.test(url.protocol) || !/\.(mp4|webm)$/i.test(url.pathname)) return null;
+      if(!ZYClassroomSites.isVideo(url)||url.username||url.password||!/^https?:$/.test(url.protocol)||!/\.(mp4|webm)$/i.test(url.pathname))return null;
     }catch{return null;}
     return {key,source,sourceConfirmed:true,title:(document.title || '智云课堂').slice(0,100)+' · 课次 '+ids[1],visited:Date.now()};
   }
@@ -13576,7 +13692,7 @@ const ZY_ONBOARDING_ARTWORK="data:image/webp;base64,UklGRvzlBwBXRUJQVlA4WAoAAAAw
           let existing=record?await cachedVideo(key,record).catch(()=>null):null;
           const suspect=existing && !record.confirmed && await isLoadingCacheBlob(existing,controller.signal);
           if((!existing && !entry.sourceConfirmed) || suspect) {
-            if(!isCacheFileSource(entry.source) || !isCacheMediaHost(new URL(entry.source).hostname))throw new Error('视频地址无法用于缓存，请重新打开原课');
+            if(!isCacheFileSource(entry.source)||!ZYClassroomSites.isVideo(new URL(entry.source)))throw new Error('视频地址无法用于缓存，请重新打开原课');
             const duration=await readCacheMediaDuration(entry.source,controller.signal);
             if(controller.signal.aborted)break;
             if(looksLikeLoadingClip(duration)) {

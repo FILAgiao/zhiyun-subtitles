@@ -331,9 +331,9 @@ function classroomLink(location,replay){
  }
  if(!safe.has('course_id')||!safe.has('sub_id'))return '';
  const hash=location.hash.split('?')[0];
- const path=location.pathname.replace(/\/$/,'');
- if(path==='/livingroom'||replay&&path==='/livingpage')return location.origin+path+'?'+safe;
- if(replay?hash==='#/replay':hash==='#/studentsrs'||hash==='#/live')return location.origin+'/'+hash+'?'+safe;
+ const sites=globalThis.ZYClassroomSites,path=sites.classroomPath(location);
+ if(path)return location.origin+path+'?'+safe;
+ if(sites.isInteractive(location)&&(replay?hash==='#/replay':['#/studentsrs','#/studentsrssimple','#/live'].includes(hash)))return location.origin+'/'+hash+'?'+safe;
  return '';
 }
 

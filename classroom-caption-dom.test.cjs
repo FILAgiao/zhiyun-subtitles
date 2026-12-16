@@ -38,6 +38,7 @@ const pane = html => `<div class="spoken-language-body"><div class="voice-body_w
     };
     for (const route of ['livingroom', 'livingpage']) {
       await page.goto(`https://classroom.zju.edu.cn/${route}?course_id=89629&sub_id=2023146&tenant_code=112`);
+      await page.addScriptTag({ path: 'classroom-sites.js' });
       await page.addScriptTag({ content: 'globalThis.parseCaptionTime = ' + parseTime.toString() + ';\n' + fs.readFileSync(adapterPath, 'utf8') });
       await check(route + ': shared school sibling timestamps skip whitespace and comments', async () => {
         await page.setContent(pane(time('00:10:21') + '\n \t<!-- Vue boundary -->\n' + card('Calculate an average score.') + time('00:10:31') + '\n<!-- another boundary -->\n' + card('All members receive the same score.')));

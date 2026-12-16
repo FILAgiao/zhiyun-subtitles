@@ -821,7 +821,7 @@
     });}
     function imageBlob(url,signal){return new Promise((resolve,reject)=>{
       let parsed;try{parsed=new URL(url,doc.baseURI);}catch(_){reject(new Error('当前 PPT 图片地址无效。'));return;}
-      if(!['http:','https:'].includes(parsed.protocol) || parsed.username || parsed.password || !(parsed.hostname==='cmc.zju.edu.cn'||parsed.hostname.endsWith('.cmc.zju.edu.cn'))){reject(new Error('当前 PPT 图片来自尚未授权的地址，请截图后粘贴提问。'));return;}
+      if(!['http:','https:'].includes(parsed.protocol) || parsed.username || parsed.password || !globalThis.ZYClassroomSites.isImage(parsed)){reject(new Error('当前 PPT 图片来自尚未授权的地址，请截图后粘贴提问。'));return;}
       // Older classroom pages still expose HTTP image URLs. Read the school copy
       // over HTTPS, then draw its local Blob so cross-origin images remain readable.
       parsed.protocol='https:';

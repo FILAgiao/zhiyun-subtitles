@@ -10,7 +10,7 @@ function setupMediaAndClock(){
  const nativeNow=performance.now.bind(performance),nativeDateNow=Date.now.bind(Date);
  Object.defineProperty(performance,'now',{configurable:true,value:()=>nativeNow()+Number(root.dataset.testClockOffset)});Date.now=()=>nativeDateNow()+Number(root.dataset.testClockOffset);
  Object.defineProperties(video,{
-  duration:{configurable:true,get:()=>Infinity},readyState:{configurable:true,get:()=>3},
+  duration:{configurable:true,get:()=>location.hash.startsWith('#/studentsrssimple?')?3600:Infinity},readyState:{configurable:true,get:()=>3},
   paused:{configurable:true,get:()=>video.dataset.testPaused==='true'},
   currentTime:{configurable:true,get:()=>Number(video.dataset.testTime),set:value=>{video.dataset.testTime=String(value);video.dataset.testSeekCount=String(Number(video.dataset.testSeekCount||0)+1);}},
   seekable:{configurable:true,get:()=>{const ranges=JSON.parse(video.dataset.testSeekable);return{length:ranges.length,start:i=>ranges[i][0],end:i=>ranges[i][1]};}}
@@ -20,6 +20,7 @@ function setupMediaAndClock(){
 
 (async()=>{
  const extension=process.argv.includes('--extension'),extensionDir=path.resolve(process.env.ZY_TEST_EXTENSION_DIR||'dist/extension');
+ const hzcu=process.argv.includes('--hzcu'),simple=process.argv.includes('--simple');
  const browser=extension?null:await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe'});
  const context=extension?await chromium.launchPersistentContext(path.resolve('.test-media/studentsrs-extension-'+Date.now()),{headless:true,executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',viewport:{width:1600,height:1000},args:['--disable-extensions-except='+extensionDir,'--load-extension='+extensionDir]}):await browser.newContext({viewport:{width:1600,height:1000}});
  try{
@@ -33,7 +34,8 @@ function setupMediaAndClock(){
   await context.addInitScript(fn=>document.addEventListener('DOMContentLoaded',()=>{(0,eval)('('+fn+')()');}),setupMediaAndClock.toString());
   const page=await context.newPage(),errors=[],worlds=new Map();page.setDefaultTimeout(10000);page.on('pageerror',error=>errors.push(error.message));
   let session;if(extension){session=await context.newCDPSession(page);session.on('Runtime.executionContextCreated',event=>worlds.set(event.context.id,event.context));session.on('Runtime.executionContextDestroyed',event=>worlds.delete(event.executionContextId));session.on('Runtime.executionContextsCleared',()=>worlds.clear());await session.send('Runtime.enable');}
-  await page.goto('https://interactivemeta.cmc.zju.edu.cn/#/studentsrs?course_id=synthetic-course&sub_id=synthetic-lesson-a&tenant_code=synthetic-tenant');
+  const interactive=hzcu?'interactivemeta.hzcu.edu.cn':'interactivemeta.cmc.zju.edu.cn';
+  await page.goto(`https://${interactive}/#/${simple?'studentsrssimple':'studentsrs'}?course_id=synthetic-course&sub_id=synthetic-lesson-a&tenant_code=${hzcu?21:'synthetic-tenant'}`);
   if(!extension){await page.evaluate(()=>{window.values={'cache-auto':false,'gateway-guide-no-remind-v2':true};window.GM_getValue=(key,fallback)=>values[key]??fallback;window.GM_setValue=(key,value)=>values[key]=value;window.GM_deleteValue=key=>delete values[key];window.GM_registerMenuCommand=()=>{};window.GM_xmlhttpRequest=()=>{throw Error('studentsrs regression must not call cloud or paid APIs');};});await page.addScriptTag({content:fs.readFileSync('zhiyun-subtitles.user.js','utf8').replace(/const DEFAULT_ORIGIN=[^;]+;/,'const DEFAULT_ORIGIN="";')});}
   const ui=page.locator('#zy-subtitle-host');await ui.locator('#classroom-caption-source').waitFor();
   if(extension){let isolated;for(const [id,info]of worlds){if(info.auxData?.isDefault)continue;try{const result=await session.send('Runtime.evaluate',{contextId:id,expression:'typeof ZYClassroomMedia',returnByValue:true});if(result.result.value==='object'){isolated=id;break;}}catch{}}assert.ok(isolated,'the production content script must run in an isolated world');const result=await session.send('Runtime.evaluate',{contextId:isolated,expression:'('+setupMediaAndClock.toString()+')()',returnByValue:true});assert.equal(result.exceptionDetails,undefined);}
@@ -47,6 +49,7 @@ function setupMediaAndClock(){
   // Empty sources and a blue "PPT" card do not imply available resources.
   await checkEmpty();assert.match(await ui.locator('#classroom-caption-source').textContent(),/字幕/);assert.match(await ui.locator('#classroom-ppt-source').textContent(),/PPT/);
   assert.equal(await ui.locator('#zy-playback').isVisible(),false,'online live lessons use native controls');assert.equal(await video.evaluate(node=>node.controls),true);
+  assert.equal(await ui.locator('#storm-open').isHidden(),true,'a finite HLS duration does not make the simple live room a replay');
   await ui.locator('#show-slides').click();assert.equal(await ui.locator('#slides').isVisible(),false);assert.match(await ui.locator('#slides-status').textContent(),/尚未读取到独立 PPT 图片/);assert.match(await ui.locator('#slides-status').textContent(),/屏幕共享/);
   await page.waitForTimeout(650);await checkEmpty();
 
@@ -112,9 +115,9 @@ function setupMediaAndClock(){
   await ui.locator('#show-slides').click();await ui.locator('#show-slides').click();
 
   // The SPA route changes first. Polling cannot admit the previous lesson's DOM.
-  await page.evaluate(()=>location.hash='#/studentsrs?course_id=synthetic-course&sub_id=synthetic-lesson-b&tenant_code=synthetic-tenant');await checkEmpty();await page.waitForTimeout(650);await page.waitForTimeout(650);await checkEmpty();await ui.locator('#show-slides').click();assert.equal(await ui.locator('#slides').isVisible(),false);assert.match(await ui.locator('#slides-status').textContent(),/等待新课程 PPT/);
+  await page.evaluate(()=>{const [route,query]=location.hash.split('?');const params=new URLSearchParams(query);params.set('sub_id','synthetic-lesson-b');location.hash=route+'?'+params;});await checkEmpty();await page.waitForTimeout(650);await page.waitForTimeout(650);await checkEmpty();await ui.locator('#show-slides').click();assert.equal(await ui.locator('#slides').isVisible(),false);assert.match(await ui.locator('#slides-status').textContent(),/等待新课程 PPT/);
   await page.evaluate(()=>{document.querySelector('.trans-contain').replaceChildren();document.querySelector('.student-list .video-item img').removeAttribute('src');document.querySelector('.note-scroll_body').replaceChildren();});await appendRow('另一节课真实到达的字幕','A fresh subtitle from the next lesson');await textIs('original','另一节课真实到达的字幕');assert.doesNotMatch(await ui.locator('#classroom-caption-source').textContent(),/上一课/);
-  await page.screenshot({path:'.test-media/studentsrs-'+(extension?'extension':'userscript')+'.png'});assert.deepEqual(errors,[]);
+  await page.screenshot({path:'.test-media/studentsrs-'+(simple?'simple-':'')+(extension?'extension':'userscript')+'.png'});assert.deepEqual(errors,[]);
   console.log('PASS: '+(extension?'Edge MV3 isolated world':'Chrome userscript')+' studentsrs live caption dragging/resizing/viewport bounds/reset, empty/live/revised/repeated/paused/expired captions, media-clock isolation, DVR suppression, native controls, source retry, empty-tab sibling captions, PPT placeholder/17-page notes/full thumbnail, teacher/manual turns and SPA isolation; no cloud APIs.');
  }finally{await context.close();await browser?.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -5,7 +5,8 @@ function reference(slide,course){
  if(!slide?.url||!course)return null;
  try{
   const url=new URL(slide.url);
-  if(!/^https?:$/.test(url.protocol)||url.username||url.password||!(url.hostname==='cmc.zju.edu.cn'||url.hostname.endsWith('.cmc.zju.edu.cn')))return null;
+  const sites=root.ZYClassroomSites??require('./classroom-sites.js');
+  if(!/^https?:$/.test(url.protocol)||url.username||url.password||!sites.isImage(url))return null;
   return {course,key:url.host+url.pathname+url.search,index:slide.index,time:slide.time};
  }catch{return null;}
 }

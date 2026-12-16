@@ -26,7 +26,12 @@ const fs=require('node:fs'),assert=require('node:assert/strict'),{chromium}=requ
  assert.equal(await ui.locator('#slide-page').textContent(),'1 / 100');assert.equal(await ui.locator('#slide-thumbs').isHidden(),true);assert.equal(await ui.locator('.slide-thumb').count(),0);
  await page.evaluate(()=>videoTime=26);await page.waitForTimeout(350);assert.equal(await ui.locator('#slide-page').textContent(),'2 / 100');assert.match(await ui.locator('#original').textContent(),/second slide sentence/);
  await page.waitForTimeout(250);await ui.locator('#slides').hover();await ui.locator('#slide-thumbs-toggle').click();assert.equal(await ui.locator('.slide-thumb').count(),100);await page.waitForTimeout(150);assert.ok(await ui.locator('.slide-thumb img[src]').count()<20,'only visible/nearby thumbnails own image sources');for(let i=0;i<3;i++){const image=ui.locator('.slide-thumb img').nth(i);await image.evaluate(e=>e.decode());const size=await image.boundingBox(),ratio=await image.evaluate(e=>e.naturalWidth/e.naturalHeight);assert.ok(Math.abs(size.width/size.height-ratio)<0.03,'thumbnail frame follows original aspect ratio');}assert.equal(await ui.locator('#slide-toolbar #slide-ppt-sync').count(),1);assert.equal(await ui.locator('#study-sync #slide-ppt-sync').count(),0);await ui.locator('#ppt-sync-toggle').click();assert.ok(await ui.locator('#ppt-offset').isVisible());await ui.locator('#ppt-sync-toggle').click();assert.equal(await ui.locator('.slide-thumb[aria-current=page]').getAttribute('data-index'),'1');assert.match(await ui.locator('.slide-thumb').nth(1).textContent(),/00:00:20/);
- const outer=await ui.locator('#slides').boundingBox(),drawer=await ui.locator('#slide-thumbs').boundingBox();assert.ok(drawer.x>=outer.x&&drawer.x+drawer.width<=outer.x+outer.width);assert.ok(Math.abs(drawer.y+drawer.height-outer.y-outer.height+60)<3);assert.ok(drawer.y>outer.y);
+ const assertDrawerFits=async()=>{
+  const outer=await ui.locator('#slides').boundingBox(),drawer=await ui.locator('#slide-thumbs').boundingBox(),toolbar=await ui.locator('#slide-toolbar').boundingBox();
+  assert.ok(drawer.x>=outer.x&&drawer.x+drawer.width<=outer.x+outer.width);
+  assert.ok(drawer.y>outer.y&&drawer.y+drawer.height<=toolbar.y);
+ };
+ await assertDrawerFits();
  const list=ui.locator('#slide-thumbs-list'),left=ui.locator('#slide-thumbs-left'),right=ui.locator('#slide-thumbs-right');
  const scrollPosition=()=>list.evaluate(e=>e.scrollLeft);
  const waitForScroll=(previous,direction)=>page.waitForFunction(({previous,direction})=>{
@@ -65,7 +70,7 @@ const fs=require('node:fs'),assert=require('node:assert/strict'),{chromium}=requ
  await ui.locator('#slides').hover();await ui.locator('#slide-follow').click();assert.equal(await ui.locator('#slide-page').textContent(),'2 / 100');assert.equal(await ui.locator('.slide-thumb[aria-current=page]').getAttribute('data-index'),'1');
  await ui.locator('.slide-thumb').nth(1).focus();await page.keyboard.press('Escape');assert.equal(await ui.locator('#slide-thumbs').isHidden(),true);assert.equal(await ui.locator('#slide-thumbs-toggle').getAttribute('aria-expanded'),'false');
  await page.waitForTimeout(250);await ui.locator('#slides').hover();await ui.locator('#slide-thumbs-toggle').click();await page.screenshot({path:'dist/ppt-thumbnails-preview.png'});
- await ui.locator('#collapse').click();await page.setViewportSize({width:390,height:844});await page.waitForTimeout(200);const small=await ui.locator('#slides').boundingBox(),inside=await ui.locator('#slide-thumbs').boundingBox();assert.ok(inside.width<=small.width+1);assert.ok(Math.abs(inside.y+inside.height-small.y-small.height+60)<3);
+ await ui.locator('#collapse').click();await page.setViewportSize({width:390,height:844});await page.waitForTimeout(200);await assertDrawerFits();
  const narrowPosition=await scrollPosition();await right.click();assert.ok(await scrollPosition()>narrowPosition);await ui.locator('#slide-thumbs-close').click();
  await page.setViewportSize({width:1440,height:900});await ui.locator('#compact').click();await ui.locator('#slides').hover();await closePpt(ui);assert.equal(await ui.locator('#slide-thumbs').isHidden(),true);
  // Closing from manual browsing resets both live and persisted follow state.
@@ -95,6 +100,8 @@ const fs=require('node:fs'),assert=require('node:assert/strict'),{chromium}=requ
  await page.evaluate(()=>{paused=false;finishSeek=true;});
  await ui.locator('#slides').hover();await ui.locator('#slide-next').click();
  assert.equal(await seek.textContent(),'跳到讲解 01:45');
+ await ui.locator('#slide-image').evaluate(e=>e.decode());
+ await ui.locator('#slides').hover();
  await seek.click();
  await page.waitForFunction(()=>document.getElementById('zy-subtitle-host').shadowRoot.getElementById('slide-follow').getAttribute('aria-pressed')==='true');
  assert.deepEqual(await page.evaluate(()=>[videoTime,paused,seeks]),[105,false,2]);

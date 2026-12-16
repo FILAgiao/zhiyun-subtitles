@@ -1,14 +1,16 @@
 /* School classroom DOM adapters shared by replay and live lessons. */
 (function(root){
 'use strict';
-function isClassroom(page){return page.hostname==='interactivemeta.cmc.zju.edu.cn'||(page.hostname==='classroom.zju.edu.cn'&&/^\/(?:livingpage|livingroom)\/?$/.test(page.pathname));}
+function isClassroom(page){
+ return page.hostname==='interactivemeta.cmc.zju.edu.cn'||!!root.ZYClassroomSites.classroomPath(page)||root.ZYClassroomSites.isInteractiveLesson(page);
+}
 function voicePane(){
  // studentsrs keeps an empty tab shell beside its actual live caption list.
  // Limit this fallback to that pair: an empty replay caption list must not
  // fall through to the separate transform-wrapper search results.
  const replay=document.querySelector('#pane-voice'),live=document.querySelector('.trans-contain');
  if(replay&&!replay.querySelector('.trans-item')&&live?.querySelector('.trans-item'))return live;
- return replay||document.querySelector('.spoken-language-body .voice-body_wrap')||document.querySelector('.transform-wrapper .trans-list_wrap')||live;
+ return replay||document.querySelector(':is(.spoken-language-body,.spoken-language-body-new) .voice-body_wrap')||document.querySelector('.transform-wrapper .trans-list_wrap')||live;
 }
 function voiceContent(element,parseTime){
  return [...(element?.querySelectorAll('.trans-item')||[])].map(row=>{
@@ -22,12 +24,11 @@ function voiceContent(element,parseTime){
  }).filter(row=>row.original);
 }
 function voiceRows(element,parseTime){return voiceContent(element,parseTime).filter(row=>Number.isFinite(row.start)).map(({element,...row})=>row);}
-function isLivingroom(){return location.hostname==='classroom.zju.edu.cn'&&/^\/livingroom\/?$/.test(location.pathname);}
-function liveTranscriptPane(){return isLivingroom()?document.querySelector('.spoken-language-body > .live-spoken-body'):null;}
+function liveTranscriptPane(){return root.ZYClassroomSites.classroomPath(location)?document.querySelector(':is(.spoken-language-body,.spoken-language-body-new) > .live-spoken-body'):null;}
 function liveTranscriptRows(element){
  return [...(element?.querySelectorAll(':scope > .video-trans-item > p')||[])].map(text=>({element:text.parentElement,original:text.textContent.trim(),translation:''})).filter(row=>row.original);
 }
-function isLivingroomLiveVideo(video){return video?.id==='cmc_player_video'&&isLivingroom()&&!!document.querySelector('.header-status-living');}
+function isLivingroomLiveVideo(video){return video?.id==='cmc_player_video'&&!!root.ZYClassroomSites.classroomPath(location)&&!!document.querySelector('.header-status-living');}
 const imageSelector='#pane-ppt img,.note-ppt_item img,.ppt-section-wrapper .ppt-item-wrapper img';
 function imageURL(image){
  for(const raw of [image.getAttribute('data-src'),image.getAttribute('data-original'),image.currentSrc,image.getAttribute('src')]){
@@ -53,24 +54,29 @@ function slides(parseTime){
  if(activeIndex<0&&!replay)activeIndex=entries.findIndex(e=>{const mask=e.image.closest('.note-ppt_item')?.querySelector('.ppt_mask');return mask&&getComputedStyle(mask).display==='none';});
  return{element:replay||list||current?.parentElement||replayPane||null,items:images,entries,activeIndex,signature:JSON.stringify(entries.map(e=>[e.url,e.time]))};
 }
+function isStudentLiveVideo(video){
+ if(!root.ZYClassroomSites.isStudentStream(location))return false;
+ const stream=video.closest('#stream-list-wrapper');
+ return !!video.srcObject||!!stream&&getComputedStyle(stream).display!=='none';
+}
 function isLive(video){
  if(!video)return false;
- const route=location.hash+location.pathname,stream=video.closest('#stream-list-wrapper');
- const studentLive=/^#\/studentsrs(?:[/?]|$)/i.test(location.hash)&&stream&&getComputedStyle(stream).display!=='none';
- return /(?:^|[\/#?&=])live(?:[\/?&=]|$)/i.test(route)||!!video.srcObject||!!studentLive||(!Number.isFinite(video.duration)&&!!video.closest('.player-wrapper'));
+ const route=location.hash+location.pathname;
+ return isLivingroomLiveVideo(video)||/(?:^|[\/#?&=])live(?:[\/?&=]|$)/i.test(route)||!!video.srcObject||isStudentLiveVideo(video)||(!Number.isFinite(video.duration)&&!!video.closest('.player-wrapper'));
 }
 // Paid OCR and reminders require positive classroom evidence. isLive also
 // supplies a player fallback while replay metadata is loading.
 function classroomMode(video,localPlayback=false){
  if(!video)return '';
  if(localPlayback)return 'replay';
- if(location.hostname==='classroom.zju.edu.cn'){
-  if(/^\/livingpage\/?$/.test(location.pathname))return 'replay';
-  if(isLivingroom()&&document.querySelector('.header-status-living'))return isLivingroomLiveVideo(video)?'live':'';
- }else if(location.hostname==='interactivemeta.cmc.zju.edu.cn'){
+ const classroom=root.ZYClassroomSites.classroomPath(location);
+ if(classroom){
+  if(document.querySelector('.header-status-living'))return isLivingroomLiveVideo(video)?'live':'';
+  if(video.id==='cmc_player_video'&&document.querySelector('.header-status-video'))return 'replay';
+  if(classroom==='/livingpage')return 'replay';
+ }else if(root.ZYClassroomSites.isInteractive(location)){
   if(/^#\/live(?:[/?]|$)/i.test(location.hash))return 'live';
-  const stream=video.closest('#stream-list-wrapper');
-  if(/^#\/studentsrs(?:[/?]|$)/i.test(location.hash)&&(video.srcObject||stream&&getComputedStyle(stream).display!=='none'))return 'live';
+  if(isStudentLiveVideo(video))return 'live';
  }
  return Number.isFinite(video.duration)&&video.duration>0?'replay':'';
 }

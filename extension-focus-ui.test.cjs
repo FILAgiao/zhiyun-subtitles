@@ -4,6 +4,7 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
  const context=await chromium.launchPersistentContext(path.resolve('.test-media/native-extension-'+Date.now()),{headless:true,executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',viewport:{width:1200,height:800},args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
   const worker=context.serviceWorkers()[0]||await context.waitForEvent('serviceworker',{timeout:20000});
+  await worker.evaluate(()=>chrome.storage.local.set({'middle-capture-scope':'all'}));
   await worker.evaluate(async()=>{await chrome.storage.local.set({'gateway-guide-no-remind-v2':true,'gateway-account-v1':{url:'https://47.77.182.216.sslip.io/gateway',token:'fixture-native'}});globalThis.nativeRequests=0;chrome.runtime.onMessage.addListener(message=>{if(message?.type==='zy-capture-visible')nativeRequests++;});globalThis.fetch=async url=>new Response(JSON.stringify({username:'原生截图测试',permissions:{learning:true,translation:true,speech:true},capabilities:{web_search:false},usage:{month:'2026-10',requests:0,request_limit:20,total_tokens:0,audio_seconds:0,audio_limit:60}}),{headers:{'Content-Type':'application/json'}});});
   await context.route('https://fixture-native.example/**',route=>route.fulfill({contentType:'text/html',body:'<style>body{margin:0;background:white}h1{font:28px sans-serif}img{position:absolute;left:100px;top:100px;width:200px;height:120px}</style><h1>页面首次中键原生截图</h1><img src="https://cdn-native.example/image.svg"><iframe src="https://frame-native.example/" style="position:absolute;left:400px;top:100px;width:200px;height:120px;border:0"></iframe>'}));
   await context.route('https://cdn-native.example/image.svg',route=>route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120"><rect width="200" height="120" fill="#ff0000"/></svg>'}));
@@ -14,9 +15,14 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
   // Focusing a child frame emits window.blur while the tab is still active.
   // Delay the real native queue so this happens between request and response.
   const nativeCount=()=>worker.evaluate(()=>nativeRequests),focusCount=await nativeCount();
+  const waitForCapture=count=>worker.evaluate(async expected=>{
+   const deadline=Date.now()+6000;
+   while(nativeRequests<expected&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,20));
+   if(nativeRequests<expected)throw Error('Native capture request did not reach the background worker.');
+  },count);
   await worker.evaluate(async()=>{const [tab]=await chrome.tabs.query({active:true,currentWindow:true});captureTimes.set(tab.windowId,Date.now()+500);});
   await drag(page,80,80,650,260);
-  await worker.evaluate(count=>new Promise(resolve=>{const timer=setInterval(()=>{if(nativeRequests>=count){clearInterval(timer);resolve();}},10);}),focusCount+1);
+  await waitForCapture(focusCount+1);
   await page.evaluate(()=>{window.__captureBlurEvents=0;window.addEventListener('blur',()=>window.__captureBlurEvents++);document.querySelector('iframe').focus();});
   assert.ok(await page.evaluate(()=>window.__captureBlurEvents)>0,'Frame focus triggers a real top-window blur');
   assert.equal(await page.evaluate(()=>document.hasFocus()),true,'Focus remains within this document tree');
@@ -32,7 +38,7 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
    const count=await nativeCount();
    await worker.evaluate(async()=>{const [tab]=await chrome.tabs.query({active:true,currentWindow:true});captureTimes.set(tab.windowId,Date.now()+500);});
    await drag(page,80,80,650,260);
-   await worker.evaluate(count=>new Promise(resolve=>{const timer=setInterval(()=>{if(nativeRequests>=count){clearInterval(timer);resolve();}},10);}),count+1);
+   await waitForCapture(count+1);
    return count+1;
   }
   // Simulate a transient renderer hasFocus=false while the browser window stays

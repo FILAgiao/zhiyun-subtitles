@@ -8,7 +8,11 @@ const bilingual = process.argv.includes('--translation');
 const extension = path.resolve('dist/extension');
 const defaultBrowser = native ? 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe' : 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const executablePath = process.env.PLAYWRIGHT_EXECUTABLE_PATH || defaultBrowser;
-const lesson = 'https://classroom.zju.edu.cn/livingroom?course_id=transcript&sub_id=first';
+const hzcu = process.argv.includes('--hzcu');
+const spokenBody = hzcu ? 'spoken-language-body-new' : 'spoken-language-body';
+const lesson = hzcu
+  ? 'https://classroom.hzcu.edu.cn/livingroomnew?course_id=transcript&sub_id=first&tenant_code=21'
+  : 'https://classroom.zju.edu.cn/livingroom?course_id=transcript&sub_id=first';
 const row = text => '<div class="video-trans-item"><p>' + text + '</p></div>';
 const list = text => '<div class="live-spoken-body">' + text + '</div>';
 const fixture = '<style>body{margin:0}video{display:block;width:880px;height:480px;background:#123}</style><span id="lesson-state" class="header-status-living">直播中</span><div class="player-wrapper"><div class="cmc-main"><video id="cmc_player_video" muted></video></div></div><div class="component_wrap" style="display:none"><div class="spoken-language-body">' + list(row('已保存的历史第一句') + row('已保存的历史最后一句')) + '</div></div><div class="search-results">' + list(row('不属于课堂实时转写的搜索结果')) + '</div>';
@@ -76,7 +80,7 @@ function mockTranslation(native) {
     }
     await context.route('**/*', route => {
       const request = route.request();
-      if (request.isNavigationRequest() && request.url() === lesson) return route.fulfill({ contentType: 'text/html; charset=utf-8', body: fixture });
+      if (request.isNavigationRequest() && request.url() === lesson) return route.fulfill({ contentType: 'text/html; charset=utf-8', body: fixture.replace('spoken-language-body', spokenBody) });
       requests.push(request.url());
       return route.abort();
     });
@@ -118,7 +122,7 @@ function mockTranslation(native) {
       await page.addScriptTag({ path: 'zhiyun-subtitles.user.js' });
     }
     const ui = page.locator('#zy-subtitle-host');
-    const source = page.locator('.spoken-language-body > .live-spoken-body');
+    const source = page.locator('.'+spokenBody+' > .live-spoken-body');
     const video = page.locator('#cmc_player_video');
     const caption = ui.locator('#caption');
     const status = ui.locator('#sync-live-status');
@@ -252,7 +256,7 @@ function mockTranslation(native) {
     await syncText('视频尚未就绪，请先播放视频。');
     await control('ready', 3);
     await control('time', 12);
-    await page.locator('.spoken-language-body').evaluate(element => element.insertAdjacentHTML('beforeend', '<div class="voice-body_wrap"><p class="item-time">00:00:10</p><div class="trans-item"><p class="item-origin">按回放时间显示的字幕</p></div></div>'));
+    await page.locator('.'+spokenBody).evaluate(element => element.insertAdjacentHTML('beforeend', '<div class="voice-body_wrap"><p class="item-time">00:00:10</p><div class="trans-item"><p class="item-origin">按回放时间显示的字幕</p></div></div>'));
     await exact('classroom-caption-source', '💬 字幕 1');
     await exact('original', '按回放时间显示的字幕');
     assert.deepEqual(errors, []);

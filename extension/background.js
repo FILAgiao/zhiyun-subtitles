@@ -1,5 +1,6 @@
 'use strict';
 const RELEASE_CHANNEL='unpacked';
+const classroomSites=globalThis.ZYClassroomSites??require('../classroom-sites.js');
 const GATEWAY='https://47.77.182.216.sslip.io/gateway';
 const ACCOUNT_KEY='gateway-account-v1';
 const isSessionToken=value=>typeof value==='string'&&/^[A-Za-z0-9._~-]{8,4096}$/.test(value);
@@ -12,7 +13,7 @@ function allowedRequest(o,runtime=globalThis.chrome?.runtime){
  if(u.pathname==='/gateway/v1/attendance/mail'&&(method==='GET'?o.data!==undefined:method!=='POST'||typeof o.data!=='string'||o.data.length>1520000))throw Error('Attendance mail request denied');
  if(u.pathname==='/gateway/v1/ppt/ocr'&&(method!=='POST'||typeof o.data!=='string'||o.data.length>2200032))throw Error('PPT OCR request denied');
  if(u.pathname.startsWith('/gateway/v1/storm/')&&(method!=='POST'||typeof o.data!=='string'||o.data.length>40000))throw Error('Storm reading request denied');
- const school=(u.hostname==='cmc.zju.edu.cn'||u.hostname.endsWith('.cmc.zju.edu.cn'))&&method==='GET';
+ const school=classroomSites.isMedia(u)&&method==='GET';
  if(!gateway&&!school||!['GET','POST'].includes(method)||school&&o.data)throw Error('Request denied');
  if(o.data!==undefined&&(typeof o.data!=='string'||o.data.length>7000000))throw Error('Request too large');
  const headers={};for(const [k,v] of Object.entries(o.headers||{})){
@@ -95,14 +96,14 @@ function toBase64(bytes){let raw='';for(let i=0;i<bytes.length;i+=8192)raw+=Stri
 const captureQueues=new Map(),captureTimes=new Map();
 async function captureSenderTab(api,sender){
  if(sender?.id!==api.runtime.id||sender.frameId!==0||!Number.isInteger(sender.tab?.id)||!Number.isInteger(sender.tab?.windowId)||!/^https?:\/\//.test(sender.url||''))throw Error('Screenshot request denied');
- const id=sender.tab.id,windowId=sender.tab.windowId,origin=new URL(sender.url).origin;
+ const id=sender.tab.id,windowId=sender.tab.windowId,expectedURL=new URL(sender.url).href;
  const previous=captureQueues.get(windowId)||Promise.resolve();
  const pending=previous.catch(()=>{}).then(async()=>{
   const delay=550-(Date.now()-(captureTimes.get(windowId)||0));if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
   const [tab,captureWindow]=await Promise.all([api.tabs.get(id),api.windows.get(windowId)]);
   if(!captureWindow.focused)throw Error('请回到要截图的浏览器窗口后重试。');
   if(!tab.active||tab.windowId!==windowId||!/^https?:\/\//.test(tab.url||''))throw Error('请回到要截图的标签页后重试。');
-  if(new URL(tab.url).origin!==origin)throw Error('页面已跳转，请在当前页面重新截图。');
+  if(new URL(tab.url).href!==expectedURL)throw Error('页面已跳转，请在当前页面重新截图。');
   captureTimes.set(windowId,Date.now());
   const data=await api.tabs.captureVisibleTab(windowId,{format:'png'});
   const [current,currentWindow]=await Promise.all([api.tabs.get(id),api.windows.get(windowId)]);
@@ -135,10 +136,10 @@ async function handleStormEntry(chrome,sender,action){
  const storage=chrome.storage?.session,tab=sender.tab;
  if(!storage||sender.id!==chrome.runtime.id||sender.frameId!==0||!Number.isInteger(tab?.id))return {ok:false};
  let url;try{url=new URL(sender.url);}catch{return {ok:false};}
- const school=url.origin==='https://classroom.zju.edu.cn';
- const timetable=school&&/^\/(?:coursepage\/?)?$/.test(url.pathname);
- const replay=school&&/^\/living(?:page|room)\/?$/.test(url.pathname)||
-   url.origin==='https://interactivemeta.cmc.zju.edu.cn'&&/^#\/replay(?:[/?]|$)/.test(url.hash);
+ if(url.protocol!=='https:'||url.port||url.username||url.password)return {ok:false};
+ const timetable=classroomSites.isTimetable(url);
+ const replay=classroomSites.classroomPath(url)||
+   classroomSites.isInteractive(url)&&/^#\/replay(?:[/?]|$)/.test(url.hash);
  const key=stormEntryKey(tab.id);
  if(timetable&&action==='arm'){
    const values=await storage.get(key), now=Date.now();

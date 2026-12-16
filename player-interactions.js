@@ -72,7 +72,7 @@ function mount({shadow,host,getVideo,getLocal,getCues,getCourse,getClock,getSeek
  window.addEventListener('keydown',event=>{
   const video=getVideo();if(!video||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||![' ','Spacebar','ArrowLeft','ArrowRight'].includes(event.key))return;
   const target=event.composedPath()[0];if(isEditing(target)||shadow.querySelector('dialog[open]')||!$('settings-dialog').hidden||target?.closest?.('#ai-learning,#ai-crop,#storm-reader'))return;
-  if(target?.closest?.('#slides')&&event.key!==' ')return;
+  if(target?.closest?.('#slides,#video-edit-box')&&event.key!==' ')return;
   if([' ','Spacebar'].includes(event.key)&&target?.closest?.('button,summary,a,[role=button]'))return;
   // Native range inputs, text fields and settings retain their own keyboard semantics.
   event.preventDefault();event.stopImmediatePropagation();

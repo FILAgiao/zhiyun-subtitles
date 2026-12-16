@@ -63,6 +63,7 @@ class StormNotesTests(unittest.TestCase):
         self.assertEqual(len(self.events), 1)
         prompt = self.events[0]['input'][0]['content']
         self.assertIn('最多 24 个字', prompt)
+        self.assertIn('省去「本页讲什么」「本页说明」「说明了」', prompt)
         self.assertIn('Markdown 的 **加粗**', prompt)
         self.assertIn('普通整理的正文写成 Markdown 纲要', prompt)
         self.assertIn('每个 paragraphs 项只收纳一个小主题及其字幕引用', prompt)
@@ -211,6 +212,7 @@ class StormNotesTests(unittest.TestCase):
         self.await_state(grouped['results'][0]['id'], 'complete')
         group_prompt = self.events[-1]['input'][0]['content']
         self.assertIn(personal_text, group_prompt)
+        self.assertIn('summary 开头直接写知识点、对象或结论', group_prompt)
         self.assertIn('每次发言单独换行', group_prompt)
         self.assertIn('分别写成两个 paragraphs 项', group_prompt)
         self.assertIn('只引用同一页的字幕', group_prompt)
@@ -228,6 +230,7 @@ class StormNotesTests(unittest.TestCase):
         first_note = self.await_state(first_job['id'], 'complete')
         first_prompt = self.events[-1]['input'][0]['content']
         self.assertIn('summary 是一到三句中文', first_prompt)
+        self.assertIn('summary 开头直接写知识点、对象或结论', first_prompt)
         self.assertIn('去掉明显口头填充', first_prompt)
         self.assertNotIn('最多 24 个字', first_prompt)
 
@@ -237,6 +240,7 @@ class StormNotesTests(unittest.TestCase):
         second_note = self.await_state(grouped['results'][0]['id'], 'complete')
         second_prompt = self.events[-1]['input'][0]['content']
         self.assertIn('优先 6 到 18 个字，最多 24 个字', second_prompt)
+        self.assertIn('summary 开头直接写知识点、对象或结论', second_prompt)
         self.assertIn('**加粗**', second_prompt)
         self.assertIn('只引用同一页的字幕', second_prompt)
         self.assertNotIn('Markdown 纲要', second_prompt)

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         浙大上课爽
 // @namespace    zhiyunzimu.local
-// @version      0.20.203
+// @version      0.20.210
 // @description  网课不硬扛，浙大上课爽！智云课堂同步字幕、PPT 讲解与本机缓存。
 // @match        https://*/*
 // @match        http://*/*
@@ -17,6 +17,12 @@
 // @connect      vod.cmc.zju.edu.cn
 // @connect      interactivemeta.cmc.zju.edu.cn
 // @connect      cmc.zju.edu.cn
+// @connect      classroom.hzcu.edu.cn
+// @connect      interactivemeta.hzcu.edu.cn
+// @connect      play.hzcu.edu.cn
+// @connect      source.hzcu.edu.cn
+// @connect      upload.hzcu.edu.cn
+// @connect      resourcese.hzcu.edu.cn
 // @homepageURL  https://github.com/FILAgiao/zhiyun-subtitles
 // @supportURL   https://github.com/FILAgiao/zhiyun-subtitles/issues
 // @updateURL    https://raw.githubusercontent.com/FILAgiao/zhiyun-subtitles/main/zhiyun-subtitles.meta.js

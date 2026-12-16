@@ -12,6 +12,7 @@ from urllib.request import urlopen, Request
 from unittest.mock import patch
 
 from .admin_api import Fault
+from .attendance_api import _classroom_link
 from .server import Gateway, make_server
 
 
@@ -40,6 +41,23 @@ class AttendanceMailTest(unittest.TestCase):
         self.assertEqual(self.call({'action': 'test'})['state'], 'code_sent')
         code = re.search(r'[0-9]{6}', self.outbox[-1][2]).group()
         self.assertEqual(self.call({'action': 'verify', 'code': code})['state'], 'verified')
+
+    def test_hzcu_links_keep_campus_and_lesson_without_session_data(self):
+        query = '?course_id=83&sub_id=16&tenant_code=21'
+        room = 'https://classroom.hzcu.edu.cn/livingroomnew' + query
+        interactive = 'https://interactivemeta.hzcu.edu.cn/#/studentsrs' + query
+        self.assertEqual(_classroom_link(room + '&session=private'), room)
+        self.assertEqual(_classroom_link(room, 24), room + '&zy_attendance_t=24')
+        self.assertEqual(_classroom_link(interactive), interactive)
+        self.assertEqual(_classroom_link(interactive, 24), '')
+        self.assertEqual(_classroom_link(room.replace('.cn/', '.cn.example.test/')), '')
+        self.assertEqual(_classroom_link(room.replace('/livingroomnew', '/coursepage')), '')
+        simple = interactive.replace('/studentsrs', '/studentsrssimple')
+        self.assertEqual(_classroom_link(simple), simple)
+        self.assertEqual(_classroom_link(simple, 24), '')
+        alias = 'https://onlineroom.cmc.zju.edu.cn/videoroom' + query
+        self.assertEqual(_classroom_link(alias, 24), alias + '&zy_attendance_t=24')
+        self.assertEqual(_classroom_link(alias.replace('/videoroom', '/portalroom').split('&')[0]), '')
 
     def test_verification_idempotency_and_reversal(self):
         self.assertEqual(self.call(), {'email': 'a•••@example.test', 'verified': False})

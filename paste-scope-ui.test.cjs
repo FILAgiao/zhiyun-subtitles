@@ -29,12 +29,15 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
   if(!extensionMode){await page.evaluate(()=>allowed=false);for(const target of ignoredTargets)assert.equal(await page.evaluate(arg=>dispatchPaste(arg),target),false);assert.equal(await page.evaluate(()=>loginPrompts),0,'Unrelated image paste must not open account/login UI');await page.evaluate(()=>allowed=true);}
   await open();await host.locator('#ai-question').focus();
   assert.equal(await page.evaluate(()=>dispatchPaste({owner:'assistant',selector:'#ai-question'})),true,'Explicit composer image paste remains supported');
-  await host.locator('#ai-crop-preview').waitFor();assert.equal(await host.locator('#ai-crop-conversation').count(),1);assert.equal(await host.locator('#ai-crop-use').isEnabled(),true);
+  await host.locator('#ai-crop-preview').waitFor();
+  assert.equal(await host.locator('#ai-crop-use').isHidden(),true,'Without a previous question, the continue action is hidden');
+  assert.equal(await host.locator('#ai-crop-send').isEnabled(),true);
   const before=await host.locator('#ai-crop-preview').evaluate(c=>c.toDataURL());
   assert.equal(await page.evaluate(()=>dispatchPaste({selector:'#blank'})),false);await page.waitForTimeout(100);assert.equal(await host.locator('#ai-crop-preview').evaluate(c=>c.toDataURL()),before,'Unrelated paste must not replace an existing annotation');
-  await host.locator('#ai-crop-use').click();await host.locator('#ai-attachment').waitFor({state:'visible'});
-  if(extensionMode)assert.equal(await worker.evaluate(()=>networkCalls.filter(url=>/learning\/jobs|ark\/responses/.test(url)).length),0,'No AI request is sent by paste or attachment');
+  await host.locator('#ai-crop-cancel').click();
+  assert.equal(await host.locator('#ai-attachment').isHidden(),true);
+  if(extensionMode)assert.equal(await worker.evaluate(()=>networkCalls.filter(url=>/learning\/jobs|ark\/responses/.test(url)).length),0,'Opening and cancelling a pasted-image preview never sends an AI request');
   else assert.equal(await page.evaluate(()=>requests),0);
-  assert.deepEqual(errors,[]);console.log('PASS: '+(extensionMode?'actual Edge MV3':'Chrome module')+'; page blank/input/rich/custom/shadow editor paste untouched, hidden/logged-out assistant stays quiet, explicit AI composer images annotate and attach without sending.');
+  assert.deepEqual(errors,[]);console.log('PASS: '+(extensionMode?'actual Edge MV3':'Chrome module')+'; page editors keep their own paste, hidden/logged-out assistant stays quiet, and explicit AI composer paste can be previewed and cancelled without sending.');
  }finally{await context.close();await browser?.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

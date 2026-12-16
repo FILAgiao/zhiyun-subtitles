@@ -27,6 +27,7 @@ const { chromium } = require('playwright');
       await worker.evaluate(async () => {
         await chrome.storage.local.set({
           'gateway-guide-no-remind-v2': true,
+          'middle-capture-scope': 'all',
           'gateway-account-v1': { url: 'https://47.77.182.216.sslip.io/gateway', token: 'fixture-middle-links' }
         });
         globalThis.captureCalls = 0;
@@ -161,10 +162,28 @@ const { chromium } = require('playwright');
     await page.keyboard.down('Control');
     try { await untouched('modified middle click', page.locator('#blank')); }
     finally { await page.keyboard.up('Control'); }
-    const toggle = host.locator('.ai-settings input[type="checkbox"]').first();
-    await toggle.evaluate(input => { input.checked = false; input.dispatchEvent(new Event('change', { bubbles: true })); });
+    async function setMiddleCapture(enabled) {
+      if (extensionMode) {
+        const selector = 'select[aria-label="中键截图"]';
+        const scope = host.locator(selector);
+        const value = enabled ? 'all' : 'off';
+        await scope.evaluate((select, value) => {
+          select.value = value;
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+        }, value);
+        await host.locator(selector + ':enabled').waitFor({ state: 'attached' });
+        assert.equal(await scope.inputValue(), value);
+        return;
+      }
+      const toggle = host.locator('.ai-settings input[type="checkbox"]').first();
+      await toggle.evaluate((input, enabled) => {
+        input.checked = enabled;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      }, enabled);
+    }
+    await setMiddleCapture(false);
     await untouched('middle screenshot setting disabled', page.locator('#blank'));
-    await toggle.evaluate(input => { input.checked = true; input.dispatchEvent(new Event('change', { bubbles: true })); });
+    await setMiddleCapture(true);
     // Positive controls: a click waits for a left selection, and a drag retains its own coordinates.
     let before = await captures();
     await page.mouse.click(100, 620, { button: 'middle' });

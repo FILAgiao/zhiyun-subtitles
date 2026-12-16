@@ -16,8 +16,10 @@ const fs=require('node:fs'),assert=require('node:assert/strict'),{chromium}=requ
  const ui=page.locator('#zy-subtitle-host');assert.equal(await ui.locator('#ppt-current-page,#ppt-current-preview').count(),0);await ui.locator('#show-slides').click();await ui.locator('#slides').hover();await page.waitForTimeout(200);const centered=await ui.locator('#slide-toolbar').evaluate(e=>{const rows=[...e.children].filter(n=>!n.hidden).map(n=>n.getBoundingClientRect());const a=e.getBoundingClientRect();return Math.abs((Math.min(...rows.map(r=>r.left))+Math.max(...rows.map(r=>r.right)))/2-(a.left+a.right)/2);});assert.ok(centered<2,'PPT toolbar buttons are centered');await ui.locator('#slides').hover();await ui.locator('#ppt-sync-toggle').click();await page.waitForTimeout(250);await ui.locator('#slides').hover();await ui.locator('#slide-thumbs-toggle').click();
  assert.equal(await ui.locator('#ppt-offset').inputValue(),'0');assert.equal(await ui.locator('#slide-page').textContent(),'2 / 100');assert.match(await ui.locator('#original').textContent(),/second slide sentence/);
  assert.equal(await ui.locator('#study-sync #slide-ppt-sync').count(),0);assert.equal(await ui.locator('#slide-toolbar #slide-ppt-sync').count(),1);
- assert.equal(await ui.locator('#ppt-sync-toggle').evaluate(e=>[...e.parentElement.children].filter(n=>!n.hidden).at(-1).id),'ppt-sync-toggle');
- const follow=await ui.locator('#slide-follow').boundingBox(),field=await ui.locator('#ppt-offset').boundingBox();assert.ok(Math.abs(follow.y-field.y)<6,'calibration stays in follow toolbar row');
+ assert.equal(await ui.locator('#ppt-sync-toggle').evaluate(e=>[...e.parentElement.children].filter(n=>getComputedStyle(n).display!=='none').at(-1).id),'ppt-sync-toggle');
+ const toolbar=ui.locator('#slide-toolbar');
+ const fitsHorizontally=()=>toolbar.evaluate(e=>e.scrollWidth<=e.clientWidth);
+ assert.ok(await fitsHorizontally(),'expanded calibration fits alongside the slide controls');
  await ui.locator('#ppt-offset').focus();await page.keyboard.press('ArrowUp');assert.equal(await ui.locator('#ppt-offset').inputValue(),'1');await page.keyboard.press('ArrowDown');assert.equal(await ui.locator('#ppt-offset').inputValue(),'0');
  await page.keyboard.press('Escape');assert.ok(await ui.locator('#slide-ppt-sync').isHidden());await ui.locator('#ppt-sync-toggle').click();
  const anchors=await page.evaluate(()=>JSON.stringify(values['subtitle-sync:'+JSON.stringify([null,null,null])]));
@@ -43,9 +45,31 @@ const fs=require('node:fs'),assert=require('node:assert/strict'),{chromium}=requ
  assert.equal(await ui.locator('#ppt-earlier,#ppt-later,#ppt-reset').count(),0);
  await page.screenshot({path:'dist/ppt-independent-sync-preview.png'});
  await ui.locator('#slide-thumbs-close').click();await ui.locator('#slides').hover();await closePpt(ui);
+ await page.setViewportSize({width:1280,height:800});
+ await ui.locator('#show-slides').click();await ui.locator('#show-slides').click();
+ await ui.locator('#slide-image').evaluate(e=>e.decode());
+ await ui.locator('#slides').hover();
+ assert.ok(await fitsHorizontally(),'the focused toolbar never needs a horizontal scrollbar');
+ const controls=await toolbar.evaluate(e=>{
+  const bar=e.getBoundingClientRect();
+  return ['#slide-next','[data-action=more]','[data-action=reset]'].map(selector=>{
+   const button=e.querySelector(selector).getBoundingClientRect();
+   return button.left>=bar.left&&button.right<=bar.right&&button.top>=bar.top&&button.bottom<=bar.bottom;
+  });
+ });
+ assert.deepEqual(controls,[true,true,true]);
+ await ui.getByRole('button',{name:'放大 PPT',exact:true}).click();
+ assert.equal(await toolbar.locator('.zy-ppt-scale').textContent(),'110%');
+ await ui.getByRole('button',{name:'适应整页',exact:true}).click();
+ assert.equal(await toolbar.locator('.zy-ppt-scale').textContent(),'100%');
+ const currentPage=parseInt(await ui.locator('#slide-page').textContent(),10);
+ await ui.locator('#slide-next').click();
+ assert.equal(await ui.locator('#slide-page').textContent(),(currentPage+1)+' / 100');
+ await closePpt(ui);
  await page.evaluate(()=>{location.hash='#/replay?course_id=new';document.querySelector('#pane-ppt').innerHTML='<div class="tab-ppt"><img src="https://slides.test/new.svg"><span class="time">00:00:00</span></div><div class="tab-ppt"><img src="https://slides.test/missing.svg"></div>';});await page.waitForTimeout(650);
  if(await ui.locator('#panel').isHidden())await ui.locator('#compact').click();await ui.locator('#show-slides').click();await ui.locator('#slides').hover();await ui.locator('#ppt-sync-toggle').click();await page.waitForTimeout(250);await ui.locator('#slides').hover();await ui.locator('#slide-thumbs-toggle').click();assert.equal(await ui.locator('#ppt-offset').inputValue(),'0');await ui.locator('.slide-thumb').nth(1).click();assert.equal(await ui.locator('#ppt-align-page').isDisabled(),true);
  await ui.locator('#slide-thumbs-close').click();await ui.locator('#collapse').click();await page.setViewportSize({width:390,height:844});await ui.locator('#ppt-offset').focus();await page.keyboard.press('ArrowUp');assert.equal(await ui.locator('#ppt-offset').inputValue(),'1');
- assert.equal(await ui.locator('#slide-toolbar').evaluate(e=>getComputedStyle(e).flexWrap),'nowrap');await page.keyboard.press('Escape');assert.ok(await ui.locator('#slide-ppt-sync').isHidden());
+ assert.ok(await fitsHorizontally(),'a narrow slide wraps its controls without horizontal scrolling');
+ await page.keyboard.press('Escape');assert.ok(await ui.locator('#slide-ppt-sync').isHidden());
  assert.deepEqual(errors,[]);console.log('PASS: 13.5-second speech calibration stays independent; PPT offset +/-30, 1x/1.5x/2x, backward seeks, exact-page calibration, persistence, course isolation, missing timestamps, no video seek.');
 }finally{await browser.close();}})().catch(e=>{console.error(e);process.exitCode=1;});

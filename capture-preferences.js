@@ -58,8 +58,7 @@ function allowsMiddle(preferences,page){
  const {scope}=preferences.read();
  if(scope==='all')return true;
  if(scope!=='classroom')return false;
- return page.hostname==='classroom.zju.edu.cn'&&/^\/(?:livingpage|livingroom)\/?$/.test(page.pathname)||
-  page.hostname==='interactivemeta.cmc.zju.edu.cn'&&/^#\/(?:live|replay|studentsrs)(?:[/?]|$)/i.test(page.hash);
+ return !!root.ZYClassroomSites.classroomPath(page)||root.ZYClassroomSites.isInteractiveLesson(page);
 }
 root.ZYCapturePreferences={create,mount,allowsMiddle};
 })(globalThis);

@@ -31,8 +31,12 @@
   function classify(item){
     try{
       const source=new URL(item.origin);
+      const direct=['classroom.zju.edu.cn','onlineroom.cmc.zju.edu.cn','classroom.hzcu.edu.cn'].includes(source.hostname);
       const classroom=source.hostname==='interactivemeta.cmc.zju.edu.cn'
-        || (source.hostname==='classroom.zju.edu.cn'&&/^\/(?:livingpage|livingroom)\/?$/.test(source.pathname));
+        || (source.hostname==='interactivemeta.hzcu.edu.cn'&&/^#\/(?:live|replay|studentsrs(?:simple)?)(?:[/?]|$)/i.test(source.hash))
+        || (direct&&/^\/(?:livingpage|livingroom|videoroom|livingroom_alb)\/?$/.test(source.pathname))
+        || (direct&&/^\/portalroom\/?$/.test(source.pathname)&&source.searchParams.get('course_id')&&source.searchParams.get('sub_id'))
+        || (source.hostname==='classroom.hzcu.edu.cn'&&/^\/livingroomnew\/?$/.test(source.pathname));
       if(!classroom&&['http:','https:'].includes(source.protocol))return {...item,groupKey:'web:all',groupTitle:'网页摘录'};
     }catch{}
     return {...item,groupKey:item.courseKey,groupTitle:item.course||'网页摘录'};
